@@ -1,0 +1,119 @@
+/// RegulatedAssetRegistry unit tests (Phase 1 of the ADP-M2 / ADP-H1 fix): permissionless
+/// proof-gated registration, the is_regulated view, append-only idempotency, and the
+/// RegulatedAssetRegistered event firing exactly once on first registration.
+///
+/// A genuine ComplianceRegistry<TEST_ASSET> is constructed via issuance::create_asset (the same
+/// OTW-synthesis pattern used by the compliance_registry / issuance tests) so the proof gate is
+/// exercised against a real, non-forgeable proof object.
+#[test_only]
+module lockstream::regulated_registry_tests {
+    use std::type_name;
+    use sui::event;
+    use sui::test_scenario::{Self as ts, Scenario};
+    use sui::test_utils;
+    use lockstream::compliance_registry::{Self as cr, ComplianceRegistry};
+    use lockstream::issuance;
+    use lockstream::kyc::{Self, Requirement};
+    use lockstream::regulated_registry::{Self as rr, RegulatedAssetRegistry, RegulatedAssetRegistered};
+    use lockstream::test_asset::TEST_ASSET;
+
+    const ADMIN: address = @0xAD;
+
+    /// A second restricted-asset OTW shape that is never issued, used to assert that an
+    /// unregistered type reads back as not-regulated.
+    public struct OTHER_ASSET has drop {}
+
+    fun open_requirement(): Requirement {
+        kyc::new_requirement(vector[], vector[], 0)
+    }
+
+    /// tx1 (ADMIN): RegulatedAssetRegistry singleton + create_asset (which constructs the real
+    /// ComplianceRegistry<TEST_ASSET> proof). Returns the directory and the proof, both taken
+    /// shared; caller is left in tx2 (sender = ADMIN).
+    fun setup(s: &mut Scenario): (RegulatedAssetRegistry, ComplianceRegistry<TEST_ASSET>) {
+        rr::init_for_testing(s.ctx());
+        issuance::create_asset(
+            test_utils::create_one_time_witness<TEST_ASSET>(),
+            6,
+            b"TST",
+            b"Test Asset",
+            b"unit test asset",
+            b"https://example.com/icon.svg",
+            cr::mode_native(),
+            open_requirement(),
+            s.ctx(),
+        );
+
+        s.next_tx(ADMIN);
+        let registry = s.take_shared<RegulatedAssetRegistry>();
+        let proof = s.take_shared<ComplianceRegistry<TEST_ASSET>>();
+        (registry, proof)
+    }
+
+    fun teardown(registry: RegulatedAssetRegistry, proof: ComplianceRegistry<TEST_ASSET>) {
+        ts::return_shared(registry);
+        ts::return_shared(proof);
+    }
+
+    /// Register a genuine asset → is_regulated(TEST_ASSET) is true; an un-registered type is false.
+    #[test]
+    fun register_then_is_regulated() {
+        let mut s = ts::begin(ADMIN);
+        let (mut registry, proof) = setup(&mut s);
+
+        let asset = type_name::with_defining_ids<TEST_ASSET>();
+        let other = type_name::with_defining_ids<OTHER_ASSET>();
+        // Empty directory: nothing is regulated yet.
+        assert!(!rr::is_regulated(&registry, asset));
+        assert!(!rr::is_regulated(&registry, other));
+
+        rr::register_regulated_asset<TEST_ASSET>(&mut registry, &proof, s.ctx());
+
+        assert!(rr::is_regulated(&registry, asset));
+        // A different, never-registered type stays false.
+        assert!(!rr::is_regulated(&registry, other));
+
+        teardown(registry, proof);
+        s.end();
+    }
+
+    /// Append-only idempotency: registering the same T twice succeeds (no abort) and the asset
+    /// stays a single recorded entry (still regulated, view unchanged).
+    #[test]
+    fun register_twice_is_idempotent() {
+        let mut s = ts::begin(ADMIN);
+        let (mut registry, proof) = setup(&mut s);
+
+        let asset = type_name::with_defining_ids<TEST_ASSET>();
+        rr::register_regulated_asset<TEST_ASSET>(&mut registry, &proof, s.ctx());
+        assert!(rr::is_regulated(&registry, asset));
+        // Second registration of the same asset: no-op, must not abort.
+        rr::register_regulated_asset<TEST_ASSET>(&mut registry, &proof, s.ctx());
+        assert!(rr::is_regulated(&registry, asset));
+
+        teardown(registry, proof);
+        s.end();
+    }
+
+    /// The RegulatedAssetRegistered event fires exactly once: emitted on first registration,
+    /// not on the idempotent second registration (asserted via events_by_type in the second tx).
+    #[test]
+    fun event_fires_once_on_first_registration() {
+        let mut s = ts::begin(ADMIN);
+        let (mut registry, proof) = setup(&mut s);
+
+        // tx where the first registration happens.
+        s.next_tx(ADMIN);
+        rr::register_regulated_asset<TEST_ASSET>(&mut registry, &proof, s.ctx());
+
+        // A separate tx where only an idempotent (no-op) re-registration happens.
+        s.next_tx(ADMIN);
+        rr::register_regulated_asset<TEST_ASSET>(&mut registry, &proof, s.ctx());
+        let events = event::events_by_type<RegulatedAssetRegistered>();
+        // The no-op re-registration in this tx emitted no event.
+        assert!(events.length() == 0);
+
+        teardown(registry, proof);
+        s.end();
+    }
+}

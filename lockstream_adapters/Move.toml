@@ -1,0 +1,25 @@
+# Phase 2 适配器包（ADR-015：与 Phase 1 lockstream 包分离，CA-2 风险剥离）。
+#
+# 依赖钉版策略：三个外部协议均有公开 GitHub remote，原则上全部用 git 依赖钉死
+# rev（§11.2 "pin 依赖版本"；rev 取自本地审阅过的 checkout HEAD）：
+# - deepbookv3:            MystenLabs/deepbookv3        @ e276939f0613b98d8dcfa818ada3612dbbeb386b (main)
+# - cetus-contracts:       CetusProtocol/cetus-contracts @ ddfbdeba174319998b012de876ab7ec23c3ab0bc (main, mainnet-v1.3.0)
+# - cetus-dlmm-interface:  CetusProtocol/cetus-dlmm-interface @ 6667446c458506df0e63966477d73a29633a6867
+#   ↑ 该接口包临时改为 local 依赖，vendor 在 ../../vendor/cetus-dlmm-interface/
+#   （同一 rev + 一行 #[test_only] bug 补丁；缘由与退出路径见该目录 README）。
+# integer_mate / move_stl：cetus_clmm 与 cetusdlmm 共同的传递依赖，统一 override
+# 到 mainnet-v1.3.0（与两者各自的钉版一致，防止后续任一方漂移引入冲突）。
+# 依赖键命名：sui 1.73 现代包管理按 legacy 包 [addresses] 中的名字识别依赖键，
+# 故 Cetus 系四个键统一用小写识别名（cetus_clmm / cetusdlmm / integer_mate /
+# move_stl）。
+[package]
+name = "lockstream_adapters"
+edition = "2024"
+
+[dependencies]
+lockstream = { local = "../lockstream" }
+deepbook = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/deepbook", rev = "e276939f0613b98d8dcfa818ada3612dbbeb386b" }
+cetus_clmm = { git = "https://github.com/CetusProtocol/cetus-contracts.git", subdir = "packages/cetus_clmm", rev = "ddfbdeba174319998b012de876ab7ec23c3ab0bc" }
+cetusdlmm = { local = "../../vendor/cetus-dlmm-interface/packages/dlmm" }
+integer_mate = { git = "https://github.com/CetusProtocol/integer-mate.git", rev = "mainnet-v1.3.0", override = true }
+move_stl = { git = "https://github.com/CetusProtocol/move-stl.git", rev = "mainnet-v1.3.0", override = true }
