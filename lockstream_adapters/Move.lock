@@ -5,7 +5,7 @@
 version = 4
 
 [pinned.mainnet.CetusClmm]
-source = { git = "https://github.com/CetusProtocol/cetus-contracts.git", subdir = "packages/cetus_clmm", rev = "ddfbdeba174319998b012de876ab7ec23c3ab0bc" }
+source = { local = "../../vendor/cetus-contracts/packages/cetus_clmm" }
 use_environment = "mainnet"
 manifest_digest = "1E932E9C4C15B3E671C5AACEE3107A26421CD5F431977EB48BE64EF5BE1AD9CA"
 deps = { IntegerMate = "IntegerMate", MoveSTL = "MoveSTL", std = "MoveStdlib", sui = "Sui" }
@@ -55,11 +55,71 @@ deps = { std = "MoveStdlib", sui = "Sui" }
 [pinned.mainnet.lockstream_adapters]
 source = { root = true }
 use_environment = "mainnet"
-manifest_digest = "2409E94BF2705FAB6B2E673A05CA771CE2A2D759C12507B8C9D2FF53C6B62EBB"
+manifest_digest = "4CBE0CAB4E0D0B205DBFA5AA45AF05E49C07BE4F939DC1BEE7DE1FB2171D5D9F"
 deps = { cetus_clmm = "CetusClmm", cetusdlmm = "CetusDlmm", deepbook = "deepbook", integer_mate = "IntegerMate", lockstream = "lockstream", move_stl = "MoveSTL", std = "MoveStdlib", sui = "Sui" }
 
 [pinned.mainnet.token]
-source = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/token", rev = "e276939f0613b98d8dcfa818ada3612dbbeb386b" }
+source = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/token", rev = "e6da254cedc1f7c1adcec59b5c6edf907d513421" }
 use_environment = "mainnet"
 manifest_digest = "E41BBD67BE8940D26C79D78B028477EF5B33BA217A1282C78ACB344CF8A5ECF6"
+deps = { std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.CetusClmm]
+source = { local = "../../vendor/cetus-contracts/packages/cetus_clmm" }
+use_environment = "testnet"
+manifest_digest = "93896292F2C47A3E193F51E3152AC266543D9915C0D15E20E68F7152EFFF2761"
+deps = { IntegerMate = "IntegerMate", MoveSTL = "MoveSTL", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.CetusDlmm]
+source = { local = "../../vendor/cetus-dlmm-interface/packages/dlmm" }
+use_environment = "testnet"
+manifest_digest = "37CCEF336915822B4876B596E8FD5E0AD16BCE2392CC5D0F80D4736EE50717D2"
+deps = { integer_mate = "IntegerMate", move_stl = "MoveSTL", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.IntegerMate]
+source = { git = "https://github.com/CetusProtocol/integer-mate.git", subdir = ".", rev = "09a12d9b171122883d9350039d4ed6e8400033b9" }
+use_environment = "testnet"
+manifest_digest = "5745706258F61D6CE210904B3E6AE87A73CE9D31A6F93BE4718C442529332A87"
+deps = { std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.MoveSTL]
+source = { git = "https://github.com/CetusProtocol/move-stl.git", subdir = ".", rev = "0681fec63a310ae753d03a06f7c05d3e2925bb09" }
+use_environment = "testnet"
+manifest_digest = "5745706258F61D6CE210904B3E6AE87A73CE9D31A6F93BE4718C442529332A87"
+deps = { std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.MoveStdlib]
+source = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/move-stdlib", rev = "718ae563a42fb4ba0d055588f81c704dcef58c25" }
+use_environment = "testnet"
+manifest_digest = "C4FE4C91DE74CBF223B2E380AE40F592177D21870DC2D7EB6227D2D694E05363"
+deps = {}
+
+[pinned.testnet.Sui]
+source = { git = "https://github.com/MystenLabs/sui.git", subdir = "crates/sui-framework/packages/sui-framework", rev = "718ae563a42fb4ba0d055588f81c704dcef58c25" }
+use_environment = "testnet"
+manifest_digest = "7AFB66695545775FBFBB2D3078ADFD084244D5002392E837FDE21D9EA1C6D01C"
+deps = { MoveStdlib = "MoveStdlib" }
+
+[pinned.testnet.deepbook]
+source = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/deepbook", rev = "e276939f0613b98d8dcfa818ada3612dbbeb386b" }
+use_environment = "testnet"
+manifest_digest = "3101923B9428545A4F52FFAD1C4F959F9BFFF84CD09CE4BCC1CB831286999B5A"
+deps = { std = "MoveStdlib", sui = "Sui", token = "token" }
+
+[pinned.testnet.lockstream]
+source = { local = "../lockstream" }
+use_environment = "testnet"
+manifest_digest = "5745706258F61D6CE210904B3E6AE87A73CE9D31A6F93BE4718C442529332A87"
+deps = { std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.lockstream_adapters]
+source = { root = true }
+use_environment = "testnet"
+manifest_digest = "CA310970BA3F7F6A83700D02E39E6F758397AEDC15D96C674E4EC2234E8E9DCD"
+deps = { cetus_clmm = "CetusClmm", cetusdlmm = "CetusDlmm", deepbook = "deepbook", integer_mate = "IntegerMate", lockstream = "lockstream", move_stl = "MoveSTL", std = "MoveStdlib", sui = "Sui" }
+
+[pinned.testnet.token]
+source = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/token", rev = "e6da254cedc1f7c1adcec59b5c6edf907d513421" }
+use_environment = "testnet"
+manifest_digest = "5745706258F61D6CE210904B3E6AE87A73CE9D31A6F93BE4718C442529332A87"
 deps = { std = "MoveStdlib", sui = "Sui" }

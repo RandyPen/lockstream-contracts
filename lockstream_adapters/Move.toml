@@ -4,6 +4,8 @@
 # rev（§11.2 "pin 依赖版本"；rev 取自本地审阅过的 checkout HEAD）：
 # - deepbookv3:            MystenLabs/deepbookv3        @ e276939f0613b98d8dcfa818ada3612dbbeb386b (main)
 # - cetus-contracts:       CetusProtocol/cetus-contracts @ ddfbdeba174319998b012de876ab7ec23c3ab0bc (main, mainnet-v1.3.0)
+#   ↑ 方案 B 后改为 vendor local 依赖（../../vendor/cetus-contracts/），同一 rev
+#   源码，仅把 [addresses] cetus_clmm 覆写为 testnet（见文末方案 B 说明）。
 # - cetus-dlmm-interface:  CetusProtocol/cetus-dlmm-interface @ 6667446c458506df0e63966477d73a29633a6867
 #   ↑ 该接口包临时改为 local 依赖，vendor 在 ../../vendor/cetus-dlmm-interface/
 #   （同一 rev + 一行 #[test_only] bug 补丁；缘由与退出路径见该目录 README）。
@@ -19,7 +21,29 @@ edition = "2024"
 [dependencies]
 lockstream = { local = "../lockstream" }
 deepbook = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/deepbook", rev = "e276939f0613b98d8dcfa818ada3612dbbeb386b" }
-cetus_clmm = { git = "https://github.com/CetusProtocol/cetus-contracts.git", subdir = "packages/cetus_clmm", rev = "ddfbdeba174319998b012de876ab7ec23c3ab0bc" }
+cetus_clmm = { local = "../../vendor/cetus-contracts/packages/cetus_clmm" }
 cetusdlmm = { local = "../../vendor/cetus-dlmm-interface/packages/dlmm" }
 integer_mate = { git = "https://github.com/CetusProtocol/integer-mate.git", rev = "mainnet-v1.3.0", override = true }
 move_stl = { git = "https://github.com/CetusProtocol/move-stl.git", rev = "mainnet-v1.3.0", override = true }
+
+# ── 方案 B（destructive 覆写：mainnet → testnet）的命名地址机制说明 ──────────
+# 经实测，sui 1.73 现代包管理（Move.lock v4 + Published.toml）下，能真正改写
+# 依赖【编译期命名地址常量】的，只有改写该依赖包【自身 Move.toml [addresses]】。
+# 以下三种"消费侧覆盖"经反汇编验证【均无效】（解析器忽略，地址仍为 mainnet）：
+#   ✗ 消费侧 [addresses] 覆盖块 —— 直接报错"old-style 包不能依赖 new-style 包"
+#   ✗ [dep-replacements.<env>] 的 published-at/original-id —— 只影响发布期 linkage
+#   ✗ 依赖项 addr_subst —— legacy 字段，现代解析器对 git 依赖不再生效
+# 故三个依赖各用其【真正生效】的机制覆写到 testnet：
+#   · deepbook   ：自带 Published.toml [published.testnet]，构建用 `-e testnet`
+#       自动解析到 original-id 0xfb28c4cb…（已反汇编确认）；源码 rev 仍 e276939f…。
+#   · cetusdlmm  ：vendor 本地包，已改其 [addresses] 为 testnet 0xb382224d…
+#       （vendor/cetus-dlmm-interface/packages/dlmm/Move.toml）。
+#   · cetus_clmm ：其上游 Published.toml 为空、源码 [addresses] 写死的 0x1eabed72…
+#       仅存在于 mainnet（testnet 上不存在），dep-replacements/addr_subst 都改不动它，
+#       故【比照 cetusdlmm 改为 vendor 本地包】，改其 [addresses] 为 testnet
+#       0x0c7ae833…（vendor/cetus-contracts/packages/cetus_clmm/Move.toml；
+#       源码 rev 仍 ddfbdeba… 谱系，仅命名地址变更）。
+# 构建/测试命令：`sui move build -e testnet` / `sui move test -e testnet`。
+# 切回 mainnet（B 方案回退）：(1) cetus_clmm 依赖改回上游 git dep（rev ddfbdeba…）
+#   或把 vendor 副本 [addresses] 改回 0x1eabed72…；(2) vendor cetusdlmm 地址改回
+#   0x5664f9d3…；(3) 用默认 `-e mainnet` 构建。
