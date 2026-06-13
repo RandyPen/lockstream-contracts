@@ -1,0 +1,17 @@
+# Browser-patchable regulated-asset template package.
+#
+# This package is compiled ONCE to bytecode and then patched in the browser /
+# a Bun script via @mysten/move-bytecode-template: the named constants below are
+# replaced (updateConstants) and the module identifier is renamed
+# (update_identifiers) before publishing, yielding a brand-new regulated asset
+# with a unique OTW type.
+#
+# The placeholder constant VALUES (111 / 222 / *_PLACEHOLDER) are deliberately
+# unusual so updateConstants matches them precisely and never collides with an
+# unrelated constant in the bytecode.
+[package]
+name = "asset_template"
+edition = "2024"
+
+[dependencies]
+lockstream = { local = "../lockstream" }

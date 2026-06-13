@@ -1,0 +1,10 @@
+# Testnet-only fixture package: two regulated test assets (ASSET_X / ASSET_Y)
+# created via lockstream::issuance::create_asset in each module's init.
+# Depends on the published lockstream core (resolved to its testnet address via
+# the core's Published.toml under `-e testnet`).
+[package]
+name = "test_assets"
+edition = "2024"
+
+[dependencies]
+lockstream = { local = "../lockstream" }
