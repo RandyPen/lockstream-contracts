@@ -480,7 +480,15 @@ fun add_liquidity_core<A, B>(
     (coin_a, coin_b, amount_a, amount_b)
 }
 
-/// Remove liquidity core: remove_liquidity_with_slippage (slippage lower bounds supplied by caller).
+/// Remove liquidity core: removes liquidity then asserts each realized leg
+/// against the caller-supplied slippage floor (ADP-H2/M-A2). Inlined from the
+/// `pool::remove_liquidity` + two min-amount asserts that the upstream
+/// `pool::remove_liquidity_with_slippage` wrapper performs, because that
+/// wrapper is absent on the testnet `cetus_clmm` package. The two assertions
+/// reuse this adapter's existing slippage error code `EInsufficientOutput`
+/// (8203) — the same code used by the swap path here and mirroring the DLMM
+/// adapter's remove-liquidity floor (8303) — so the error-code scheme and
+/// abort semantics are unchanged.
 fun remove_liquidity_core<A, B>(
     staker: &mut ClmmPositionStaker,
     config: &GlobalConfig,
@@ -492,15 +500,15 @@ fun remove_liquidity_core<A, B>(
     ctx: &mut TxContext,
 ): (Coin<A>, Coin<B>) {
     assert!(stakers::clmm_pool_id(staker) == object::id(pool), EPoolMismatch);
-    let (balance_a, balance_b) = pool::remove_liquidity_with_slippage(
+    let (balance_a, balance_b) = pool::remove_liquidity(
         config,
         pool,
         stakers::borrow_clmm_position_mut(staker),
         delta_liquidity,
-        min_amount_a,
-        min_amount_b,
         clock,
     );
+    assert!(balance_a.value() >= min_amount_a, EInsufficientOutput);
+    assert!(balance_b.value() >= min_amount_b, EInsufficientOutput);
     (coin::from_balance(balance_a, ctx), coin::from_balance(balance_b, ctx))
 }
 
