@@ -127,7 +127,7 @@ module lockstream_adapters::dlmm_adapter_tests {
             s.ctx(),
         );
         if (authorize) {
-            cr::authorize_adapter<DLMM_ASSET_X, DlmmAdapter>(&mut registry, clock, s.ctx());
+            regulated_registry::register_official_adapter<DlmmAdapter>(&mut regulated, clock, s.ctx());
         };
         ts::return_shared(registry);
         ts::return_shared(regulated);
@@ -203,9 +203,10 @@ module lockstream_adapters::dlmm_adapter_tests {
         // Per-leg eligibility proof (the first step of every unified operation PTB)
         let _proof = flows::prove_regulated_leg<DLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
         // Envelope construction: to_coin gate, witness = DlmmAdapter, gross ledger debit
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let token = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
         let flow = adapter::inflow_from_token(
-            token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+            token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
         );
         assert!(flows::inflow_value(&flow) == MINT);
         assert!(flows::inflow_regulated(&flow));
@@ -213,14 +214,15 @@ module lockstream_adapters::dlmm_adapter_tests {
         assert!(rl::total_supply(&ledger) == 0);
         // Consume under the matching DlmmAdapter witness (the exact call every
         // operation function opens with; Q4 binding satisfied)
-        let (bal, regulated) = adapter::consume_inflow_for_testing(flow);
-        assert!(regulated);
+        let (bal, is_regulated) = adapter::consume_inflow_for_testing(flow);
+        assert!(is_regulated);
         // Unload: from_coin gate re-credits the ledger (change/output reclaim path)
         flows::outflow_to_token(
             flows::new_outflow(bal), &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
         );
         assert!(rl::balance_of(&ledger, ALICE) == MINT);
         assert!(rl::total_supply(&ledger) == MINT);
+        ts::return_shared(regulated);
         ts::return_shared(registry);
         ts::return_shared(ledger);
         ts::return_shared(policy);
@@ -423,12 +425,13 @@ module lockstream_adapters::dlmm_adapter_tests {
 
         s.next_tx(ALICE);
         let registry = s.take_shared<ComplianceRegistry<DLMM_ASSET_X>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let mut ledger = s.take_shared<RightsLedger<DLMM_ASSET_X>>();
         let policy = s.take_shared<TokenPolicy<DLMM_ASSET_X>>();
         let kyc_reg = s.take_shared<KycRegistry>();
         let token = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
         let _flow = adapter::inflow_from_token(
-            token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+            token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
         );
         abort 0
     }
@@ -503,8 +506,9 @@ module lockstream_adapters::dlmm_adapter_tests {
         let policy = s.take_shared<TokenPolicy<DLMM_ASSET_X>>();
         let kyc_reg = s.take_shared<KycRegistry>();
         let token = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let _flow = adapter::inflow_from_token(
-            token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+            token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
         );
         abort 0
     }
@@ -615,12 +619,88 @@ module lockstream_adapters::dlmm_adapter_tests {
         let policy = s.take_shared<TokenPolicy<DLMM_ASSET_X>>();
         let kyc_reg = s.take_shared<KycRegistry>();
         let token = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         // Envelope bound to DlmmAdapter (Q4: adapter = Some(DlmmAdapter))
         let flow = adapter::inflow_from_token(
-            token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+            token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
         );
         // A different adapter witness cannot consume it → 8406.
         let (_bal, _regulated) = flows::consume_inflow(RogueAdapter {}, flow);
+        abort 0
+    }
+
+    // === New model coverage: official adapter (default-on) + per-asset deny override ===
+
+    /// Default-on: DlmmAdapter is registered as an official adapter with no per-asset
+    /// override → inflow_from_token succeeds; the inflow is consumed via the
+    /// consume_inflow_for_testing exit (real operation functions are Pool-blocked locally).
+    #[test]
+    fun official_adapter_no_override_inflow_succeeds() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        // authorize=true → register_official_adapter<DlmmAdapter>, no per-asset override
+        setup(&mut s, &clock, true);
+        mint_x(&mut s, &clock, ALICE, MINT);
+
+        s.next_tx(ALICE);
+        let registry = s.take_shared<ComplianceRegistry<DLMM_ASSET_X>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
+        let mut ledger = s.take_shared<RightsLedger<DLMM_ASSET_X>>();
+        let policy = s.take_shared<TokenPolicy<DLMM_ASSET_X>>();
+        let kyc_reg = s.take_shared<KycRegistry>();
+        let token = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
+        // No per-asset override: default-on → succeeds
+        let flow = adapter::inflow_from_token(
+            token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
+        );
+        assert!(flows::inflow_value(&flow) == MINT);
+        let (bal, _reg) = adapter::consume_inflow_for_testing(flow);
+        flows::outflow_to_token(
+            flows::new_outflow(bal), &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+        );
+        ts::return_shared(registry);
+        ts::return_shared(regulated);
+        ts::return_shared(ledger);
+        ts::return_shared(policy);
+        ts::return_shared(kyc_reg);
+
+        s.next_tx(ALICE);
+        let token_back = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
+        assert!(token_back.value() == MINT);
+        ts::return_to_address(ALICE, token_back);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
+    /// Per-asset deny overrides official: DlmmAdapter is registered as official
+    /// but a per-asset deny override for DLMM_ASSET_X is set → inflow_from_token
+    /// aborts EAdapterNotAuthorized (5005).
+    #[test, expected_failure(abort_code = 5005, location = lockstream::rules)]
+    fun per_asset_deny_overrides_official_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        setup(&mut s, &clock, true);
+        mint_x(&mut s, &clock, ALICE, MINT);
+
+        // Guardian sets a per-asset deny override for DlmmAdapter on DLMM_ASSET_X
+        s.next_tx(ADMIN);
+        {
+            let mut registry = s.take_shared<ComplianceRegistry<DLMM_ASSET_X>>();
+            cr::deny_adapter<DLMM_ASSET_X, DlmmAdapter>(&mut registry, &clock, s.ctx());
+            ts::return_shared(registry);
+        };
+
+        s.next_tx(ALICE);
+        let registry = s.take_shared<ComplianceRegistry<DLMM_ASSET_X>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
+        let mut ledger = s.take_shared<RightsLedger<DLMM_ASSET_X>>();
+        let policy = s.take_shared<TokenPolicy<DLMM_ASSET_X>>();
+        let kyc_reg = s.take_shared<KycRegistry>();
+        let token = s.take_from_address<Token<DLMM_ASSET_X>>(ALICE);
+        // deny override wins over official registration → 5005
+        let _flow = adapter::inflow_from_token(
+            token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
+        );
         abort 0
     }
 }

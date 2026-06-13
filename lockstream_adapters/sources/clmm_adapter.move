@@ -67,6 +67,7 @@ use sui::event;
 use sui::token::{Token, TokenPolicy};
 use lockstream::compliance_registry::ComplianceRegistry;
 use lockstream::kyc::{Self, KycRegistry};
+use lockstream::regulated_registry::RegulatedAssetRegistry;
 use lockstream::rights_ledger::RightsLedger;
 use lockstream_adapters::flows::{Self, Inflow, LegProof, Outflow};
 use lockstream_adapters::stakers::{Self, ClmmPositionStaker};
@@ -99,8 +100,9 @@ public struct ClmmAdapter has drop {}
 
 // === Events (§8.4 tax/compliance reporting material: identity_id + gross amounts + timestamp) ===
 
-/// Open position: Position wrapped into ClmmPositionStaker delivered to sender
-public struct ClmmPositionOpened has copy, drop {
+/// Open position: Position wrapped into ClmmPositionStaker delivered to sender.
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct ClmmPositionOpened<phantom A, phantom B> has copy, drop {
     staker: ID,
     pool: ID,
     position: ID,
@@ -111,8 +113,9 @@ public struct ClmmPositionOpened has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Add liquidity (amount_a/amount_b = actual gross amounts deposited into the pool; change is excluded)
-public struct ClmmLiquidityAdded has copy, drop {
+/// Add liquidity (amount_a/amount_b = actual gross amounts deposited into the pool; change is excluded).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct ClmmLiquidityAdded<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -123,8 +126,9 @@ public struct ClmmLiquidityAdded has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Remove liquidity (amount_a/amount_b = actual gross amounts withdrawn from the pool)
-public struct ClmmLiquidityRemoved has copy, drop {
+/// Remove liquidity (amount_a/amount_b = actual gross amounts withdrawn from the pool).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct ClmmLiquidityRemoved<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -135,8 +139,9 @@ public struct ClmmLiquidityRemoved has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Collect fee (gross amounts)
-public struct ClmmFeeCollected has copy, drop {
+/// Collect fee (gross amounts).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct ClmmFeeCollected<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -146,8 +151,11 @@ public struct ClmmFeeCollected has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Collect mining reward (gross amount; reward = TypeName of the reward coin)
-public struct ClmmRewardCollected has copy, drop {
+/// Collect mining reward (gross amount; reward = TypeName of the reward coin).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin;
+/// the reward coin R is not a pool-leg filter dimension, so it stays as the
+/// `reward: TypeName` attribute rather than a generic parameter.
+public struct ClmmRewardCollected<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -158,7 +166,8 @@ public struct ClmmRewardCollected has copy, drop {
 }
 
 /// swap (amount_in = actual gross amount deposited into the pool (including protocol fee); amount_out = actual gross amount withdrawn from the pool)
-public struct ClmmSwapped has copy, drop {
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct ClmmSwapped<phantom A, phantom B> has copy, drop {
     pool: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -180,12 +189,13 @@ public fun inflow_from_token<T>(
     token: Token<T>,
     policy: &TokenPolicy<T>,
     registry: &ComplianceRegistry<T>,
+    regulated: &RegulatedAssetRegistry,
     ledger: &mut RightsLedger<T>,
     kyc: &KycRegistry,
     clock: &Clock,
     ctx: &mut TxContext,
 ): Inflow<T> {
-    flows::inflow_from_token(ClmmAdapter {}, token, policy, registry, ledger, kyc, clock, ctx)
+    flows::inflow_from_token(ClmmAdapter {}, token, policy, registry, regulated, ledger, kyc, clock, ctx)
 }
 
 // === Open position (Position wrapped into ClmmPositionStaker, delivered only to sender, INV-16) ===
@@ -317,7 +327,7 @@ public fun collect_reward<A, B, R>(
 ): Outflow<R> {
     flows::assert_legs<A, B>(&proof_a, &proof_b, ctx);
     let balance_reward = collect_reward_core<A, B, R>(staker, config, pool, vault, clock);
-    event::emit(ClmmRewardCollected {
+    event::emit(ClmmRewardCollected<A, B> {
         pool: object::id(pool),
         position: stakers::clmm_position_id(staker),
         addr: ctx.sender(),
@@ -423,7 +433,7 @@ fun open_position_core<A, B>(
     let position_id = object::id(&position);
     let pool_id = object::id(pool);
     let staker_id = stakers::wrap_clmm_position(position, pool_id, ctx);
-    event::emit(ClmmPositionOpened {
+    event::emit(ClmmPositionOpened<A, B> {
         staker: staker_id,
         pool: pool_id,
         position: position_id,
@@ -617,7 +627,7 @@ fun emit_liquidity_added<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(ClmmLiquidityAdded {
+    event::emit(ClmmLiquidityAdded<A, B> {
         pool: object::id(pool),
         position: stakers::clmm_position_id(staker),
         addr: ctx.sender(),
@@ -639,7 +649,7 @@ fun emit_liquidity_removed<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(ClmmLiquidityRemoved {
+    event::emit(ClmmLiquidityRemoved<A, B> {
         pool: object::id(pool),
         position: stakers::clmm_position_id(staker),
         addr: ctx.sender(),
@@ -660,7 +670,7 @@ fun emit_fee_collected<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(ClmmFeeCollected {
+    event::emit(ClmmFeeCollected<A, B> {
         pool: object::id(pool),
         position: stakers::clmm_position_id(staker),
         addr: ctx.sender(),
@@ -680,7 +690,7 @@ fun emit_swapped<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(ClmmSwapped {
+    event::emit(ClmmSwapped<A, B> {
         pool: object::id(pool),
         addr: ctx.sender(),
         identity_id: kyc::identity_of(kyc, ctx.sender()),

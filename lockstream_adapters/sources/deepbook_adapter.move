@@ -45,7 +45,7 @@
 /// (no entry aborts 3002, fail-closed).
 module lockstream_adapters::deepbook_adapter;
 
-use std::type_name::{Self, TypeName};
+use std::type_name;
 use deepbook::balance_manager;
 use deepbook::pool::Pool;
 use sui::clock::Clock;
@@ -99,9 +99,11 @@ public struct BalanceManagerCreated has copy, drop {
 
 /// Asset deposited into the BM inside the Staker (restricted = whether the
 /// consumed Inflow was a regulated deposit; amount is the gross amount).
-public struct ManagerDeposited has copy, drop {
+/// Generic over the deposited coin type <C> for off-chain filtering by asset;
+/// the old `asset: TypeName` attribute is dropped (it is now the generic
+/// parameter).
+public struct ManagerDeposited<phantom C> has copy, drop {
     staker_id: ID,
-    asset: TypeName,
     restricted: bool,
     addr: address,
     identity_id: vector<u8>,
@@ -113,9 +115,11 @@ public struct ManagerDeposited has copy, drop {
 /// RegulatedAssetRegistry verdict for C; the actual outbound compliance gate
 /// runs in the flows unloader that consumes the returned Outflow; amount is
 /// the gross amount).
-public struct ManagerWithdrawn has copy, drop {
+/// Generic over the withdrawn coin type <C> for off-chain filtering by asset;
+/// the old `asset: TypeName` attribute is dropped (it is now the generic
+/// parameter).
+public struct ManagerWithdrawn<phantom C> has copy, drop {
     staker_id: ID,
-    asset: TypeName,
     restricted: bool,
     addr: address,
     identity_id: vector<u8>,
@@ -124,7 +128,8 @@ public struct ManagerWithdrawn has copy, drop {
 }
 
 /// Order placed (limit/market; quantity is the gross amount denominated in base; market order records price as 0).
-public struct OrderPlaced has copy, drop {
+/// Generic over the DeepBook pool's <Base, Quote> legs for off-chain filtering by pool/coin.
+public struct OrderPlaced<phantom B, phantom Q> has copy, drop {
     staker_id: ID,
     pool_id: ID,
     order_id: u128,
@@ -139,7 +144,8 @@ public struct OrderPlaced has copy, drop {
 }
 
 /// Order canceled (funds returned to BM custody).
-public struct OrderCanceled has copy, drop {
+/// Generic over the DeepBook pool's <Base, Quote> legs for off-chain filtering by pool/coin.
+public struct OrderCanceled<phantom B, phantom Q> has copy, drop {
     staker_id: ID,
     pool_id: ID,
     order_id: u128,
@@ -149,7 +155,10 @@ public struct OrderCanceled has copy, drop {
 }
 
 /// Settled amounts withdrawn (filled balance moved from pool → BM custody).
-public struct SettledWithdrawn has copy, drop {
+/// Emitted while operating the DeepBook Pool<B, Q>, so it is generic over the
+/// pool's <Base, Quote> legs for off-chain filtering by pool/coin (this is a
+/// pool-scoped settle, not a single-coin move).
+public struct SettledWithdrawn<phantom B, phantom Q> has copy, drop {
     staker_id: ID,
     pool_id: ID,
     addr: address,
@@ -230,12 +239,13 @@ public fun inflow_from_token<T>(
     token: Token<T>,
     policy: &TokenPolicy<T>,
     registry: &ComplianceRegistry<T>,
+    regulated: &RegulatedAssetRegistry,
     ledger: &mut RightsLedger<T>,
     kyc: &KycRegistry,
     clock: &Clock,
     ctx: &mut TxContext,
 ): Inflow<T> {
-    flows::inflow_from_token(DeepBookAdapter {}, token, policy, registry, ledger, kyc, clock, ctx)
+    flows::inflow_from_token(DeepBookAdapter {}, token, policy, registry, regulated, ledger, kyc, clock, ctx)
 }
 
 // === Deposit / Withdraw (BM dimension, not tied to a pool; unified, replaces
@@ -260,9 +270,8 @@ public fun deposit<C>(
     let (balance, restricted) = flows::consume_inflow(DeepBookAdapter {}, funds);
     stakers::borrow_balance_manager_mut(staker).deposit(coin::from_balance(balance, ctx), ctx);
 
-    event::emit(ManagerDeposited {
+    event::emit(ManagerDeposited<C> {
         staker_id: object::id(staker),
-        asset: type_name::with_defining_ids<C>(),
         restricted,
         addr: ctx.sender(),
         identity_id: kyc::identity_of(kyc, ctx.sender()),
@@ -291,9 +300,8 @@ public fun withdraw<C>(
     // BM owner == sender (§9.1), so generate_proof_as_owner succeeds inside withdraw.
     let coin = stakers::borrow_balance_manager_mut(staker).withdraw<C>(amount, ctx);
 
-    event::emit(ManagerWithdrawn {
+    event::emit(ManagerWithdrawn<C> {
         staker_id: object::id(staker),
-        asset: type_name::with_defining_ids<C>(),
         restricted: regulated_registry::is_regulated(
             regulated,
             type_name::with_defining_ids<C>(),
@@ -465,7 +473,7 @@ fun place_limit_order_core<B, Q>(
     );
     let order_id = order_info.order_id();
 
-    event::emit(OrderPlaced {
+    event::emit(OrderPlaced<B, Q> {
         staker_id,
         pool_id: object::id(pool),
         order_id,
@@ -509,7 +517,7 @@ fun place_market_order_core<B, Q>(
     );
     let order_id = order_info.order_id();
 
-    event::emit(OrderPlaced {
+    event::emit(OrderPlaced<B, Q> {
         staker_id,
         pool_id: object::id(pool),
         order_id,
@@ -540,7 +548,7 @@ fun cancel_order_core<B, Q>(
     // existence domain ③; no Coin is produced).
     pool.cancel_order(bm, &proof, order_id, clock, ctx);
 
-    event::emit(OrderCanceled {
+    event::emit(OrderCanceled<B, Q> {
         staker_id,
         pool_id: object::id(pool),
         order_id,
@@ -565,7 +573,7 @@ fun withdraw_settled_core<B, Q>(
     // flows::outflow_to_token.
     pool.withdraw_settled_amounts(bm, &proof);
 
-    event::emit(SettledWithdrawn {
+    event::emit(SettledWithdrawn<B, Q> {
         staker_id,
         pool_id: object::id(pool),
         addr: ctx.sender(),

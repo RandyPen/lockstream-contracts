@@ -1,7 +1,7 @@
 /// §4 ComplianceRegistry unit tests: role ACL positive and negative cases, freeze table,
 /// lockup table and locked amounts, mint/burn (including recipient validation),
-/// deny_list and global pause, adapter authorization, force reissue (ADR-009, lockup
-/// tranches migrated with balance).
+/// deny_list and global pause, per-asset adapter overrides (allow/deny), force reissue (ADR-009,
+/// lockup tranches migrated with balance).
 ///
 /// INV-6 (cap non-escapability) is a signature-level audit item; see the issuance_tests module header.
 #[test_only]
@@ -29,7 +29,7 @@ module lockstream::compliance_registry_tests {
     const HK: u16 = 344;
     const EXPIRES: u64 = 1_000_000_000;
 
-    /// Adapter witness (used for Phase 2 to_coin allowlist tests)
+    /// Adapter witnesses (used for the per-asset to_coin override tests)
     public struct TestAdapter has drop {}
     public struct OtherAdapter has drop {}
 
@@ -616,58 +616,62 @@ module lockstream::compliance_registry_tests {
         abort 0
     }
 
-    // === Adapter witness authorization table (§3 to_coin allowlist, Guardian) ===
+    // === Per-asset adapter override table (§3 to_coin gate, allow/deny, Guardian) ===
 
+    /// allow → override is some(true); deny → override is some(false); a witness that was never
+    /// set carries no override (none, the rules gate then follows the global official default).
+    /// Both entry points are idempotent insert-or-update (no abort on re-application).
     #[test]
-    fun authorize_and_revoke_adapter() {
+    fun allow_then_deny_sets_override() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
         let (mut registry, ledger, kyc_reg, dl) = setup(&mut s, &clock);
 
         let adapter = type_name::with_defining_ids<TestAdapter>();
-        assert!(!cr::is_adapter_authorized(&registry, adapter));
-        cr::authorize_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
-        assert!(cr::is_adapter_authorized(&registry, adapter));
-        // Other witness types are unaffected
-        assert!(!cr::is_adapter_authorized(&registry, type_name::with_defining_ids<OtherAdapter>()));
-        // Revoke (§11.2: deprecated/compromised adapters must be revocable)
-        cr::revoke_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
-        assert!(!cr::is_adapter_authorized(&registry, adapter));
+        // No explicit override yet: follow the global default.
+        assert!(cr::adapter_override(&registry, adapter) == option::none());
+
+        // allow → explicit override = true
+        cr::allow_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
+        assert!(cr::adapter_override(&registry, adapter) == option::some(true));
+        // Other witness types are unaffected (still no override).
+        assert!(
+            cr::adapter_override(&registry, type_name::with_defining_ids<OtherAdapter>())
+                == option::none(),
+        );
+
+        // deny re-applied over the same adapter flips the override in place (§11.2: deprecated /
+        // compromised adapters must be de-registerable; revoke = deny).
+        cr::deny_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
+        assert!(cr::adapter_override(&registry, adapter) == option::some(false));
+        // Idempotent: re-denying keeps it false (no abort on re-application).
+        cr::deny_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
+        assert!(cr::adapter_override(&registry, adapter) == option::some(false));
 
         teardown(registry, ledger, kyc_reg, dl);
         clock.destroy_for_testing();
         s.end();
     }
 
-    /// Authorizing the same adapter twice → EAdapterAlreadyAuthorized.
-    #[test, expected_failure(abort_code = 2005, location = lockstream::compliance_registry)]
-    fun authorize_adapter_twice_aborts() {
-        let mut s = ts::begin(ADMIN);
-        let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, _ledger, _kyc_reg, _dl) = setup(&mut s, &clock);
-        cr::authorize_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
-        cr::authorize_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
-        abort 0
-    }
-
-    /// Revoking an unauthorized witness → EAdapterNotAuthorized.
-    #[test, expected_failure(abort_code = 2006, location = lockstream::compliance_registry)]
-    fun revoke_unknown_adapter_aborts() {
-        let mut s = ts::begin(ADMIN);
-        let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, _ledger, _kyc_reg, _dl) = setup(&mut s, &clock);
-        cr::revoke_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
-        abort 0
-    }
-
-    /// A non-Guardian attempting to authorize an adapter → ENotGuardian.
+    /// A non-Guardian attempting to allow an adapter → ENotGuardian.
     #[test, expected_failure(abort_code = 2002, location = lockstream::compliance_registry)]
-    fun authorize_adapter_unauthorized() {
+    fun allow_adapter_unauthorized() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
         let (mut registry, _ledger, _kyc_reg, _dl) = setup(&mut s, &clock);
         s.next_tx(ALICE);
-        cr::authorize_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
+        cr::allow_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
+        abort 0
+    }
+
+    /// A non-Guardian attempting to deny an adapter → ENotGuardian.
+    #[test, expected_failure(abort_code = 2002, location = lockstream::compliance_registry)]
+    fun deny_adapter_unauthorized() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, _ledger, _kyc_reg, _dl) = setup(&mut s, &clock);
+        s.next_tx(ALICE);
+        cr::deny_adapter<TEST_ASSET, TestAdapter>(&mut registry, &clock, s.ctx());
         abort 0
     }
 

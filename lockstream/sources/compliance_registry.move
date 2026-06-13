@@ -29,7 +29,7 @@ use sui::deny_list::DenyList;
 use sui::event;
 use sui::table::{Self, Table};
 use sui::token::{Self, Token, TokenPolicyCap};
-use sui::vec_set::{Self, VecSet};
+use sui::vec_map::{Self, VecMap};
 use lockstream::kyc::{Self, KycRegistry, Requirement};
 use lockstream::rights_ledger::{Self, RightsLedger};
 
@@ -45,9 +45,11 @@ const ENotGuardian: u64 = 2002;
 const EAlreadyFrozen: u64 = 2003;
 /// Address is not in the freeze table
 const ENotFrozen: u64 = 2004;
-/// Adapter witness is already authorized
-const EAdapterAlreadyAuthorized: u64 = 2005;
-/// Adapter witness is not authorized
+/// (2005 retired: allow/deny overrides are idempotent insert-or-update, no abort-on-dup)
+/// Adapter witness is not authorized. The to_coin gate that aborts with this code now lives in
+/// rules::verify_to_coin (combining the per-asset override with the global official-adapter
+/// default); the slot is retained here so the error number stays reserved/stable.
+#[allow(unused_const)]
 const EAdapterNotAuthorized: u64 = 2006;
 /// ADR-010 invalid asset mode (only 0 native issuance / 1 custodial mapping; synthetic excluded)
 const EInvalidMode: u64 = 2007;
@@ -115,8 +117,12 @@ public struct ComplianceRegistry<phantom T> has key {
     /// §7.4 Lockup table: address → tranches (unlock_at, amount); unlock amount is computed on-the-fly from Clock,
     /// no transaction required
     lockups: Table<address, vector<LockupTranche>>,
-    /// §3 to_coin is only permitted for authorized DeFi adapter witnesses (Phase 2 registration; slot reserved for this phase)
-    authorized_adapters: VecSet<TypeName>,
+    /// §3 Per-asset adapter override table for the to_coin gate. Maps an adapter witness
+    /// TypeName → explicit decision: `true` = allowed for this asset, `false` = denied for this
+    /// asset. An adapter absent from this map follows the global default (the official-adapter
+    /// set in regulated_registry, consulted by rules::verify_to_coin). Overrides win over the
+    /// global default; allow/deny are idempotent insert-or-update (no reset — revoke = deny).
+    adapter_overrides: VecMap<TypeName, bool>,
 }
 
 /// §7.4 Lockup tranche.
@@ -136,8 +142,13 @@ public struct PendingReissue has store, drop {
 
 // === Events ===
 
+// Asset-level management events below are generic over T so indexers can filter by
+// MoveEventType<...::Event<T>> per asset (Sui supports MoveEventType filtering with generic
+// type arguments). Any adapter TypeName carried by these events stays a property field — the
+// adapter is data payload, not the per-asset filter dimension.
+
 /// §4 Role transfer nomination (step 1 of two-step protocol; emitted again on overwrite propose — latest takes effect)
-public struct RoleTransferProposed has copy, drop {
+public struct RoleTransferProposed<phantom T> has copy, drop {
     registry: ID,
     role: u8,
     current_holder: address,
@@ -146,7 +157,7 @@ public struct RoleTransferProposed has copy, drop {
 }
 
 /// §4 Role transfer nomination cancelled (current holder withdraws before accept)
-public struct RoleTransferCancelled has copy, drop {
+public struct RoleTransferCancelled<phantom T> has copy, drop {
     registry: ID,
     role: u8,
     current_holder: address,
@@ -156,7 +167,7 @@ public struct RoleTransferCancelled has copy, drop {
 
 /// §4 Role transfer takes effect (step 2 of two-step protocol: nominated address accepts;
 /// role: 0 Issuer / 1 KycAdmin / 2 Guardian)
-public struct RoleTransferred has copy, drop {
+public struct RoleTransferred<phantom T> has copy, drop {
     registry: ID,
     role: u8,
     old_holder: address,
@@ -165,7 +176,7 @@ public struct RoleTransferred has copy, drop {
 }
 
 /// §4 Issuer minted tokens (§8.4 reporting data: identity_id + gross amount + timestamp)
-public struct TokensMinted has copy, drop {
+public struct TokensMinted<phantom T> has copy, drop {
     registry: ID,
     recipient: address,
     recipient_identity_id: vector<u8>,
@@ -174,7 +185,7 @@ public struct TokensMinted has copy, drop {
 }
 
 /// §4 Issuer burned tokens
-public struct TokensBurned has copy, drop {
+public struct TokensBurned<phantom T> has copy, drop {
     registry: ID,
     from: address,
     from_identity_id: vector<u8>,
@@ -183,48 +194,48 @@ public struct TokensBurned has copy, drop {
 }
 
 /// ADR-009 Address frozen
-public struct AddressFrozen has copy, drop {
+public struct AddressFrozen<phantom T> has copy, drop {
     registry: ID,
     addr: address,
     timestamp_ms: u64,
 }
 
 /// ADR-009 Address unfrozen
-public struct AddressUnfrozen has copy, drop {
+public struct AddressUnfrozen<phantom T> has copy, drop {
     registry: ID,
     addr: address,
     timestamp_ms: u64,
 }
 
 /// §10 deny_list addition (send-side ban takes effect immediately; receive-side ban takes effect next epoch)
-public struct DenyListAdded has copy, drop {
+public struct DenyListAdded<phantom T> has copy, drop {
     registry: ID,
     addr: address,
     timestamp_ms: u64,
 }
 
 /// §10 deny_list removal
-public struct DenyListRemoved has copy, drop {
+public struct DenyListRemoved<phantom T> has copy, drop {
     registry: ID,
     addr: address,
     timestamp_ms: u64,
 }
 
 /// §10 Global pause enabled
-public struct GlobalPauseEnabled has copy, drop {
+public struct GlobalPauseEnabled<phantom T> has copy, drop {
     registry: ID,
     timestamp_ms: u64,
 }
 
 /// §10 Global pause disabled
-public struct GlobalPauseDisabled has copy, drop {
+public struct GlobalPauseDisabled<phantom T> has copy, drop {
     registry: ID,
     timestamp_ms: u64,
 }
 
 /// §6 / ADR-009 Force reissue (compulsory disposition / remediation; economically equivalent to forced transfer;
 /// §8.4 reporting data: both-side identity + gross amount + timestamp)
-public struct ForceReissued has copy, drop {
+public struct ForceReissued<phantom T> has copy, drop {
     registry: ID,
     old_addr: address,
     old_identity_id: vector<u8>,
@@ -235,7 +246,7 @@ public struct ForceReissued has copy, drop {
 }
 
 /// §6 / ADR-009 Step 1 — Guardian proposed a force-reissue (dual-control: awaits Issuer approval)
-public struct ReissueProposed has copy, drop {
+public struct ReissueProposed<phantom T> has copy, drop {
     registry: ID,
     old_addr: address,
     new_addr: address,
@@ -244,21 +255,26 @@ public struct ReissueProposed has copy, drop {
 }
 
 /// §6 / ADR-009 Step 1b — pending force-reissue proposal cancelled/vetoed (by Issuer or Guardian)
-public struct ReissueCancelled has copy, drop {
+public struct ReissueCancelled<phantom T> has copy, drop {
     registry: ID,
     old_addr: address,
     new_addr: address,
     timestamp_ms: u64,
 }
 
-/// Adapter witness authorized / revoked (Phase 2 entry point)
-public struct AdapterAuthorized has copy, drop {
+/// §3 Per-asset adapter override set to "allowed" (Guardian re-enabled a denied default, or
+/// added a non-default adapter for this asset).
+/// adapter TypeName is data payload (not the per-asset filter dimension), kept as a property.
+public struct AdapterAllowed<phantom T> has copy, drop {
     registry: ID,
     adapter: TypeName,
     timestamp_ms: u64,
 }
 
-public struct AdapterRevoked has copy, drop {
+/// §3 Per-asset adapter override set to "denied" (Guardian opted this asset out of a default,
+/// or revoked a previously allowed adapter).
+/// adapter TypeName is data payload (not the per-asset filter dimension), kept as a property.
+public struct AdapterDenied<phantom T> has copy, drop {
     registry: ID,
     adapter: TypeName,
     timestamp_ms: u64,
@@ -295,7 +311,7 @@ public(package) fun create<T>(
         requirement,
         frozen: table::new(ctx),
         lockups: table::new(ctx),
-        authorized_adapters: vec_set::empty(),
+        adapter_overrides: vec_map::empty(),
     };
     let registry_id = object::id(&registry);
     transfer::share_object(registry);
@@ -430,7 +446,7 @@ fun emit_role_proposed<T>(
     proposed_holder: address,
     clock: &Clock,
 ) {
-    event::emit(RoleTransferProposed {
+    event::emit(RoleTransferProposed<T> {
         registry: object::id(registry),
         role,
         current_holder,
@@ -446,7 +462,7 @@ fun emit_role_cancelled<T>(
     cancelled_holder: address,
     clock: &Clock,
 ) {
-    event::emit(RoleTransferCancelled {
+    event::emit(RoleTransferCancelled<T> {
         registry: object::id(registry),
         role,
         current_holder,
@@ -462,7 +478,7 @@ fun emit_role_transferred<T>(
     new_holder: address,
     clock: &Clock,
 ) {
-    event::emit(RoleTransferred {
+    event::emit(RoleTransferred<T> {
         registry: object::id(registry),
         role,
         old_holder,
@@ -509,7 +525,7 @@ public fun mint<T>(
 
     mint_and_record(registry, ledger, amount, recipient, ctx);
 
-    event::emit(TokensMinted {
+    event::emit(TokensMinted<T> {
         registry: object::id(registry),
         recipient,
         recipient_identity_id: kyc::identity_of(kyc, recipient),
@@ -537,7 +553,7 @@ public fun burn<T>(
     rights_ledger::debit(ledger, sender, amount);
     token::burn(&mut registry.treasury_cap, token);
 
-    event::emit(TokensBurned {
+    event::emit(TokensBurned<T> {
         registry: object::id(registry),
         from: sender,
         from_identity_id: kyc::identity_of(kyc, sender),
@@ -603,7 +619,7 @@ public fun freeze_address<T>(
     assert_guardian(registry, ctx.sender());
     assert!(!registry.frozen.contains(addr), EAlreadyFrozen);
     registry.frozen.add(addr, true);
-    event::emit(AddressFrozen {
+    event::emit(AddressFrozen<T> {
         registry: object::id(registry),
         addr,
         timestamp_ms: clock.timestamp_ms(),
@@ -620,7 +636,7 @@ public fun unfreeze_address<T>(
     assert_guardian(registry, ctx.sender());
     assert!(registry.frozen.contains(addr), ENotFrozen);
     registry.frozen.remove(addr);
-    event::emit(AddressUnfrozen {
+    event::emit(AddressUnfrozen<T> {
         registry: object::id(registry),
         addr,
         timestamp_ms: clock.timestamp_ms(),
@@ -640,7 +656,7 @@ public fun deny_list_add<T>(
 ) {
     assert_guardian(registry, ctx.sender());
     coin::deny_list_v2_add<T>(deny_list, &mut registry.deny_cap, addr, ctx);
-    event::emit(DenyListAdded {
+    event::emit(DenyListAdded<T> {
         registry: object::id(registry),
         addr,
         timestamp_ms: clock.timestamp_ms(),
@@ -657,7 +673,7 @@ public fun deny_list_remove<T>(
 ) {
     assert_guardian(registry, ctx.sender());
     coin::deny_list_v2_remove<T>(deny_list, &mut registry.deny_cap, addr, ctx);
-    event::emit(DenyListRemoved {
+    event::emit(DenyListRemoved<T> {
         registry: object::id(registry),
         addr,
         timestamp_ms: clock.timestamp_ms(),
@@ -674,7 +690,7 @@ public fun enable_global_pause<T>(
 ) {
     assert_guardian(registry, ctx.sender());
     coin::deny_list_v2_enable_global_pause<T>(deny_list, &mut registry.deny_cap, ctx);
-    event::emit(GlobalPauseEnabled {
+    event::emit(GlobalPauseEnabled<T> {
         registry: object::id(registry),
         timestamp_ms: clock.timestamp_ms(),
     });
@@ -689,7 +705,7 @@ public fun disable_global_pause<T>(
 ) {
     assert_guardian(registry, ctx.sender());
     coin::deny_list_v2_disable_global_pause<T>(deny_list, &mut registry.deny_cap, ctx);
-    event::emit(GlobalPauseDisabled {
+    event::emit(GlobalPauseDisabled<T> {
         registry: object::id(registry),
         timestamp_ms: clock.timestamp_ms(),
     });
@@ -724,7 +740,7 @@ public fun propose_reissue<T>(
         proposer: ctx.sender(),
         proposed_at: clock.timestamp_ms(),
     });
-    event::emit(ReissueProposed {
+    event::emit(ReissueProposed<T> {
         registry: object::id(registry),
         old_addr,
         new_addr,
@@ -744,7 +760,7 @@ public fun cancel_reissue_proposal<T>(
     assert!(s == registry.issuer || s == registry.guardian, ENotIssuerOrGuardian);
     assert!(registry.pending_reissue.is_some(), ENoPendingReissue);
     let PendingReissue { old_addr, new_addr, .. } = registry.pending_reissue.extract();
-    event::emit(ReissueCancelled {
+    event::emit(ReissueCancelled<T> {
         registry: object::id(registry),
         old_addr,
         new_addr,
@@ -819,7 +835,7 @@ public fun approve_reissue<T>(
     // is already complete, and missing event metadata does not impair the remediation semantics).
     // new_addr passed assert_eligible so it must have an entry and can still be fetched directly.
     let old_identity_id = kyc::try_identity_of(kyc, old_addr).destroy_with_default(b"");
-    event::emit(ForceReissued {
+    event::emit(ForceReissued<T> {
         registry: object::id(registry),
         old_addr,
         old_identity_id,
@@ -830,42 +846,61 @@ public fun approve_reissue<T>(
     });
 }
 
-// === Guardian: adapter authorization (§3 to_coin allowlist, Phase 2 registration entry point) ===
+// === Guardian: per-asset adapter overrides (§3 to_coin gate, allow/deny) ===
+//
+// The to_coin gate (rules::verify_to_coin) admits an adapter when it is either an official
+// adapter (the global default set in regulated_registry) or explicitly allowed for this asset.
+// These two entry points write the per-asset override table: allow re-enables a denied default
+// (or adds a non-default adapter) for this asset; deny opts this asset out of a default (or
+// revokes a previously allowed adapter). There is deliberately no reset — once a Guardian sets
+// an explicit override it persists (more predictable; revoke = deny). Both are idempotent
+// insert-or-update (no abort-on-dup). Assigning the authority to the Guardian is a skeleton-level
+// choice; the design document does not specify the role [TBD].
 
-/// Authorize adapter witness W (§3: to_coin is only permitted for authorized adapters).
-/// Note: assigning authorization to the Guardian is a skeleton-level choice; the design document does not specify the role [TBD].
-public fun authorize_adapter<T, W: drop>(
+/// §3 Explicitly allow adapter witness W for this asset (override → true): re-enable a denied
+/// official default, or add a non-default adapter. Idempotent insert-or-update.
+public fun allow_adapter<T, W: drop>(
     registry: &mut ComplianceRegistry<T>,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert_guardian(registry, ctx.sender());
     let adapter = type_name::with_defining_ids<W>();
-    assert!(!registry.authorized_adapters.contains(&adapter), EAdapterAlreadyAuthorized);
-    registry.authorized_adapters.insert(adapter);
-    event::emit(AdapterAuthorized {
+    set_adapter_override(registry, adapter, true);
+    event::emit(AdapterAllowed<T> {
         registry: object::id(registry),
         adapter,
         timestamp_ms: clock.timestamp_ms(),
     });
 }
 
-/// Revoke authorization of adapter witness W (§11.2: deprecated / compromised adapters must be de-registerable;
-/// otherwise they become a permanent escape hatch).
-public fun revoke_adapter<T, W: drop>(
+/// §3 Explicitly deny adapter witness W for this asset (override → false): opt this asset out of
+/// an official default, or revoke a previously allowed adapter (§11.2: deprecated / compromised
+/// adapters must be de-registerable, otherwise they become a permanent escape hatch). Idempotent
+/// insert-or-update.
+public fun deny_adapter<T, W: drop>(
     registry: &mut ComplianceRegistry<T>,
     clock: &Clock,
     ctx: &TxContext,
 ) {
     assert_guardian(registry, ctx.sender());
     let adapter = type_name::with_defining_ids<W>();
-    assert!(registry.authorized_adapters.contains(&adapter), EAdapterNotAuthorized);
-    registry.authorized_adapters.remove(&adapter);
-    event::emit(AdapterRevoked {
+    set_adapter_override(registry, adapter, false);
+    event::emit(AdapterDenied<T> {
         registry: object::id(registry),
         adapter,
         timestamp_ms: clock.timestamp_ms(),
     });
+}
+
+/// Insert-or-update the per-asset override entry (VecMap has no upsert: update in place if the
+/// key exists, else insert).
+fun set_adapter_override<T>(registry: &mut ComplianceRegistry<T>, adapter: TypeName, v: bool) {
+    if (registry.adapter_overrides.contains(&adapter)) {
+        *registry.adapter_overrides.get_mut(&adapter) = v;
+    } else {
+        registry.adapter_overrides.insert(adapter, v);
+    };
 }
 
 // === Lockup table writes (intra-package only: IPO claim, §7.4) ===
@@ -947,9 +982,16 @@ public fun requirement<T>(registry: &ComplianceRegistry<T>): Requirement {
     registry.requirement
 }
 
-/// §3 Whether a witness type is an authorized adapter (TypeName recorded using the with_defining_ids convention).
-public fun is_adapter_authorized<T>(registry: &ComplianceRegistry<T>, adapter: TypeName): bool {
-    registry.authorized_adapters.contains(&adapter)
+/// §3 Per-asset override decision for an adapter witness (TypeName recorded using the
+/// with_defining_ids convention). `some(true)` = explicitly allowed for this asset, `some(false)`
+/// = explicitly denied, `none` = no override (the to_coin gate falls back to the global
+/// official-adapter default in regulated_registry).
+public fun adapter_override<T>(registry: &ComplianceRegistry<T>, adapter: TypeName): Option<bool> {
+    if (registry.adapter_overrides.contains(&adapter)) {
+        option::some(*registry.adapter_overrides.get(&adapter))
+    } else {
+        option::none()
+    }
 }
 
 /// ADR-010 Asset mode.

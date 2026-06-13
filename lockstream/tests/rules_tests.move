@@ -11,8 +11,8 @@
 ///   full balance released at unlock_at timestamp (unlock evaluated live against Clock);
 /// - forged request fail-closed (INV-14): amount exceeds ledger balance (5004, also covers INV-12 dead Token
 ///   lazy-invalidation semantics), missing recipient (5006);
-/// - to_coin: unauthorized adapter rejected immediately (5005, Phase 1 allowlist permanently empty = effectively closed),
-///   after authorization ledger debited + TokenUnwrapped event, lockup check (prevents locked balance escaping via DeFi), freeze rejected;
+/// - to_coin: unauthorized adapter rejected immediately (5005, default-closed: neither an official adapter nor allowed for this asset),
+///   after registering an official adapter ledger debited + TokenUnwrapped event, lockup check (prevents locked balance escaping via DeFi), freeze rejected;
 /// - from_coin positive and negative cases: re-entry via rights gate credits ledger + TokenWrapped event;
 ///   non-KYC Coin holder can never enter rights form (3002); freeze rejected (5000);
 /// - ADR-013 integration: immediate dividend distribution after transfer — pending amounts not cross-contaminated
@@ -32,6 +32,7 @@ module lockstream::rules_tests {
     use lockstream::dividend;
     use lockstream::issuance;
     use lockstream::kyc::{Self, KycRegistry, Requirement};
+    use lockstream::regulated_registry::{Self as rr, RegulatedAssetRegistry};
     use lockstream::rights_ledger::{Self as rl, RightsLedger};
     use lockstream::rules;
     use lockstream::test_asset::TEST_ASSET;
@@ -65,8 +66,15 @@ module lockstream::rules_tests {
     fun setup(
         s: &mut Scenario,
         clock: &Clock,
-    ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, TokenPolicy<TEST_ASSET>) {
+    ): (
+        ComplianceRegistry<TEST_ASSET>,
+        RegulatedAssetRegistry,
+        RightsLedger<TEST_ASSET>,
+        KycRegistry,
+        TokenPolicy<TEST_ASSET>,
+    ) {
         kyc::init_for_testing(s.ctx());
+        rr::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<TEST_ASSET>(),
             6,
@@ -93,18 +101,21 @@ module lockstream::rules_tests {
         kyc::attest(&mut kyc_reg, RETAIL, b"id-retail", HK, 0, EXPIRES, clock, s.ctx());
 
         let registry = s.take_shared<ComplianceRegistry<TEST_ASSET>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let ledger = s.take_shared<RightsLedger<TEST_ASSET>>();
         let policy = s.take_shared<TokenPolicy<TEST_ASSET>>();
-        (registry, ledger, kyc_reg, policy)
+        (registry, regulated, ledger, kyc_reg, policy)
     }
 
     fun teardown(
         registry: ComplianceRegistry<TEST_ASSET>,
+        regulated: RegulatedAssetRegistry,
         ledger: RightsLedger<TEST_ASSET>,
         kyc_reg: KycRegistry,
         policy: TokenPolicy<TEST_ASSET>,
     ) {
         ts::return_shared(registry);
+        ts::return_shared(regulated);
         ts::return_shared(ledger);
         ts::return_shared(kyc_reg);
         ts::return_shared(policy);
@@ -156,6 +167,7 @@ module lockstream::rules_tests {
         s: &mut Scenario,
         policy: &TokenPolicy<TEST_ASSET>,
         registry: &ComplianceRegistry<TEST_ASSET>,
+        regulated: &RegulatedAssetRegistry,
         ledger: &mut RightsLedger<TEST_ASSET>,
         kyc_reg: &KycRegistry,
         clock: &Clock,
@@ -168,6 +180,7 @@ module lockstream::rules_tests {
             TestAdapter {},
             policy,
             registry,
+            regulated,
             ledger,
             kyc_reg,
             &mut request,
@@ -215,14 +228,15 @@ module lockstream::rules_tests {
         kyc::unbind(kyc_reg, addr, clock, s.ctx());
     }
 
-    /// Guardian authorizes TestAdapter (Phase 2 registration entry point).
+    /// Platform admin (= ADMIN, the init sender) adds TestAdapter to the global official set,
+    /// making it default-on for every restricted asset (no per-asset override needed).
     fun authorize_test_adapter(
         s: &mut Scenario,
-        registry: &mut ComplianceRegistry<TEST_ASSET>,
+        regulated: &mut RegulatedAssetRegistry,
         clock: &Clock,
     ) {
         s.next_tx(ADMIN);
-        cr::authorize_adapter<TEST_ASSET, TestAdapter>(registry, clock, s.ctx());
+        rr::register_official_adapter<TestAdapter>(regulated, clock, s.ctx());
     }
 
     // === transfer happy path (ADR-008: approve and ledger update complete atomically) ===
@@ -233,7 +247,7 @@ module lockstream::rules_tests {
     fun transfer_moves_ledger_and_emits_event() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 400);
@@ -243,8 +257,8 @@ module lockstream::rules_tests {
         assert!(rl::balance_of(&ledger, BOB) == 400);
         assert!(rl::total_supply(&ledger) == 1000);
         // Event (identity_id / gross amount / timestamp, §8.4)
-        let events = event::events_by_type<rules::TokenTransferred>();
-        assert!(events == vector[rules::token_transferred_for_testing(
+        let events = event::events_by_type<rules::TokenTransferred<TEST_ASSET>>();
+        assert!(events == vector[rules::token_transferred_for_testing<TEST_ASSET>(
             object::id(&ledger),
             ALICE,
             b"id-alice",
@@ -259,7 +273,7 @@ module lockstream::rules_tests {
         assert!(received.value() == 400);
         s.return_to_sender(received);
 
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, regulated, ledger, kyc_reg, policy);
         clock.destroy_for_testing();
         s.end();
     }
@@ -271,7 +285,7 @@ module lockstream::rules_tests {
     fun transfer_sender_without_entry_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, mut kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, mut kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         remove_kyc(&mut s, &mut kyc_reg, ALICE, &clock);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -283,7 +297,7 @@ module lockstream::rules_tests {
     fun transfer_sender_revoked_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, mut kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, mut kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         revoke_kyc(&mut s, &mut kyc_reg, ALICE, &clock);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -295,7 +309,7 @@ module lockstream::rules_tests {
     fun transfer_sender_jurisdiction_blocked_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         set_requirement(&mut s, &mut registry, vector[HK], vector[], 0);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -307,7 +321,7 @@ module lockstream::rules_tests {
     fun transfer_sender_class_too_low_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         set_requirement(&mut s, &mut registry, vector[], vector[], 2);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -319,7 +333,7 @@ module lockstream::rules_tests {
     fun transfer_sender_frozen_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         freeze_addr(&mut s, &mut registry, ALICE, &clock);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -333,7 +347,7 @@ module lockstream::rules_tests {
     fun transfer_recipient_without_entry_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, CAROL, 100);
         abort 0
@@ -344,7 +358,7 @@ module lockstream::rules_tests {
     fun transfer_recipient_revoked_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, mut kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, mut kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         revoke_kyc(&mut s, &mut kyc_reg, BOB, &clock);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -356,7 +370,7 @@ module lockstream::rules_tests {
     fun transfer_recipient_jurisdiction_blocked_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         set_requirement(&mut s, &mut registry, vector[US], vector[], 0);
         do_transfer(
@@ -371,7 +385,7 @@ module lockstream::rules_tests {
     fun transfer_recipient_class_too_low_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         set_requirement(&mut s, &mut registry, vector[], vector[], 1);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, RETAIL, 100);
@@ -383,7 +397,7 @@ module lockstream::rules_tests {
     fun transfer_recipient_frozen_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         freeze_addr(&mut s, &mut registry, BOB, &clock);
         do_transfer(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, ALICE, BOB, 100);
@@ -397,7 +411,7 @@ module lockstream::rules_tests {
     fun transfer_exact_transferable_at_lock_boundary() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         cr::add_lockups(&mut registry, ALICE, vector[cr::new_lockup_tranche(2000, 600)]);
         assert!(cr::transferable_balance(&registry, &ledger, ALICE, &clock) == 400);
@@ -409,7 +423,7 @@ module lockstream::rules_tests {
         // After transfer, ledger balance 600 = locked amount 600, transferable balance becomes zero (INV-5)
         assert!(cr::transferable_balance(&registry, &ledger, ALICE, &clock) == 0);
 
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, regulated, ledger, kyc_reg, policy);
         clock.destroy_for_testing();
         s.end();
     }
@@ -419,7 +433,7 @@ module lockstream::rules_tests {
     fun transfer_locked_plus_one_rejected() {
         let mut s = ts::begin(ADMIN);
         let mut clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         cr::add_lockups(&mut registry, ALICE, vector[cr::new_lockup_tranche(2000, 600)]);
         clock.set_for_testing(1999);
@@ -432,7 +446,7 @@ module lockstream::rules_tests {
     fun transfer_full_balance_at_unlock_time() {
         let mut s = ts::begin(ADMIN);
         let mut clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         cr::add_lockups(&mut registry, ALICE, vector[cr::new_lockup_tranche(2000, 600)]);
         clock.set_for_testing(2000);
@@ -443,7 +457,7 @@ module lockstream::rules_tests {
         assert!(rl::balance_of(&ledger, ALICE) == 0);
         assert!(rl::balance_of(&ledger, BOB) == 1000);
 
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, regulated, ledger, kyc_reg, policy);
         clock.destroy_for_testing();
         s.end();
     }
@@ -457,7 +471,7 @@ module lockstream::rules_tests {
     fun transfer_request_exceeding_ledger_balance_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
@@ -479,7 +493,7 @@ module lockstream::rules_tests {
     fun transfer_request_without_recipient_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, _regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
@@ -498,17 +512,18 @@ module lockstream::rules_tests {
 
     // === to_coin (§3 rights gate exit: authorized adapters only) ===
 
-    /// Phase 1 authorization allowlist is permanently empty = effectively fully closed: unauthorized witness rejected immediately → rules 5005.
+    /// New model: TestAdapter is neither an official adapter nor explicitly allowed for this asset,
+    /// so the gate is closed by default and the witness is rejected immediately → rules 5005.
     #[test, expected_failure(abort_code = 5005, location = lockstream::rules)]
     fun to_coin_unauthorized_adapter_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
         let (_coin, _token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 400);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 400);
         abort 0
     }
 
@@ -518,18 +533,18 @@ module lockstream::rules_tests {
     fun to_coin_authorized_debits_ledger_and_emits_event() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
-        authorize_test_adapter(&mut s, &mut registry, &clock);
+        authorize_test_adapter(&mut s, &mut regulated, &clock);
 
         s.next_tx(ALICE);
         let (coin, token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 400);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 400);
         assert!(coin.value() == 400);
         assert!(rl::balance_of(&ledger, ALICE) == 600);
         assert!(rl::total_supply(&ledger) == 600);
-        let events = event::events_by_type<rules::TokenUnwrapped>();
-        assert!(events == vector[rules::token_unwrapped_for_testing(
+        let events = event::events_by_type<rules::TokenUnwrapped<TEST_ASSET>>();
+        assert!(events == vector[rules::token_unwrapped_for_testing<TEST_ASSET>(
             object::id(&ledger),
             ALICE,
             b"id-alice",
@@ -540,7 +555,7 @@ module lockstream::rules_tests {
 
         coin.burn_for_testing();
         token.keep(s.ctx());
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, regulated, ledger, kyc_reg, policy);
         clock.destroy_for_testing();
         s.end();
     }
@@ -550,14 +565,14 @@ module lockstream::rules_tests {
     fun to_coin_locked_amount_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
-        authorize_test_adapter(&mut s, &mut registry, &clock);
+        authorize_test_adapter(&mut s, &mut regulated, &clock);
         cr::add_lockups(&mut registry, ALICE, vector[cr::new_lockup_tranche(2000, 600)]);
 
         s.next_tx(ALICE);
         let (_coin, _token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 401);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 401);
         abort 0
     }
 
@@ -566,14 +581,14 @@ module lockstream::rules_tests {
     fun to_coin_frozen_sender_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
-        authorize_test_adapter(&mut s, &mut registry, &clock);
+        authorize_test_adapter(&mut s, &mut regulated, &clock);
         freeze_addr(&mut s, &mut registry, ALICE, &clock);
 
         s.next_tx(ALICE);
         let (_coin, _token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 400);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 400);
         abort 0
     }
 
@@ -584,13 +599,13 @@ module lockstream::rules_tests {
     fun from_coin_credits_ledger_and_emits_event() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
-        authorize_test_adapter(&mut s, &mut registry, &clock);
+        authorize_test_adapter(&mut s, &mut regulated, &clock);
 
         s.next_tx(ALICE);
         let (coin, token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 400);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 400);
         assert!(rl::balance_of(&ledger, ALICE) == 600);
 
         let (token_back, mut request) = token::from_coin(coin, s.ctx());
@@ -603,8 +618,8 @@ module lockstream::rules_tests {
         assert!(token_back.value() == 400);
         assert!(rl::balance_of(&ledger, ALICE) == 1000);
         assert!(rl::total_supply(&ledger) == 1000);
-        let events = event::events_by_type<rules::TokenWrapped>();
-        assert!(events == vector[rules::token_wrapped_for_testing(
+        let events = event::events_by_type<rules::TokenWrapped<TEST_ASSET>>();
+        assert!(events == vector[rules::token_wrapped_for_testing<TEST_ASSET>(
             object::id(&ledger),
             ALICE,
             b"id-alice",
@@ -614,7 +629,7 @@ module lockstream::rules_tests {
 
         token.keep(s.ctx());
         token_back.keep(s.ctx());
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, regulated, ledger, kyc_reg, policy);
         clock.destroy_for_testing();
         s.end();
     }
@@ -625,13 +640,13 @@ module lockstream::rules_tests {
     fun from_coin_non_kyc_holder_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
-        authorize_test_adapter(&mut s, &mut registry, &clock);
+        authorize_test_adapter(&mut s, &mut regulated, &clock);
 
         s.next_tx(ALICE);
         let (coin, token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 400);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 400);
         // Coin form is freely transferable (no rights), flows into non-KYC address
         transfer::public_transfer(coin, CAROL);
         token.keep(s.ctx());
@@ -650,13 +665,13 @@ module lockstream::rules_tests {
     fun from_coin_frozen_sender_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
-        authorize_test_adapter(&mut s, &mut registry, &clock);
+        authorize_test_adapter(&mut s, &mut regulated, &clock);
 
         s.next_tx(ALICE);
         let (coin, token) =
-            do_to_coin(&mut s, &policy, &registry, &mut ledger, &kyc_reg, &clock, 400);
+            do_to_coin(&mut s, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, 400);
         transfer::public_transfer(coin, ALICE);
         token.keep(s.ctx());
 
@@ -681,7 +696,7 @@ module lockstream::rules_tests {
     fun transfer_then_distribute_pending_isolated() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, regulated, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         // First-round distribution: ledger at record date = ALICE 1000 (ADR-013 declare-and-execute)
@@ -734,7 +749,7 @@ module lockstream::rules_tests {
         assert!(rl::escrow_value<TEST_ASSET, SUI>(&ledger) == 40);
 
         ts::return_shared(dl);
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, regulated, ledger, kyc_reg, policy);
         clock.destroy_for_testing();
         s.end();
     }

@@ -31,6 +31,7 @@
 module lockstream::issuance;
 
 use std::string;
+use std::type_name::{Self, TypeName};
 use sui::coin_registry;
 use sui::event;
 use sui::token;
@@ -64,6 +65,9 @@ public struct AssetCreated has copy, drop {
     mode: u8,
     decimals: u8,
     symbol: vector<u8>,
+    /// Coin type address (0x<pkg>::<module>::<TYPE>) of the regulated asset; the canonical CA
+    /// for off-chain indexing.
+    ca: TypeName,
 }
 
 // === Issuance entry point ===
@@ -169,5 +173,6 @@ public fun create_asset<T: drop>(
         mode,
         decimals,
         symbol,
+        ca: type_name::with_defining_ids<T>(),
     });
 }

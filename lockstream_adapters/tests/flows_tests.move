@@ -137,15 +137,16 @@ module lockstream_adapters::flows_tests {
         ts::return_shared(dl);
     }
 
-    /// Guardian cross-package-authorizes the test witness (prerequisite for the
-    /// to_coin gate inside inflow_from_token).
+    /// Platform-admin registers the test witness in the global official-adapter set
+    /// (default-on for all regulated assets; prerequisite for the to_coin gate inside
+    /// inflow_from_token under the new §3 authorization model).
     fun authorize_adapter(
         s: &mut Scenario,
-        registry: &mut ComplianceRegistry<FLOW_ASSET>,
+        regulated: &mut RegulatedAssetRegistry,
         clock: &Clock,
     ) {
         s.next_tx(ADMIN);
-        cr::authorize_adapter<FLOW_ASSET, FlowsTestAdapter>(registry, clock, s.ctx());
+        regulated_registry::register_official_adapter<FlowsTestAdapter>(regulated, clock, s.ctx());
     }
 
     /// Record FLOW_ASSET in the RegulatedAssetRegistry (proof = its
@@ -284,8 +285,8 @@ module lockstream_adapters::flows_tests {
     fun inflow_from_token_full_gate_debits_ledger() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
@@ -296,6 +297,7 @@ module lockstream_adapters::flows_tests {
             part,
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &clock,
@@ -307,8 +309,8 @@ module lockstream_adapters::flows_tests {
         assert!(rl::balance_of(&ledger, ALICE) == 600);
         assert!(rl::total_supply(&ledger) == 600);
         // TokenUnwrapped event with adapter attribution = the constructing witness.
-        let events = event::events_by_type<rules::TokenUnwrapped>();
-        assert!(events == vector[rules::token_unwrapped_for_testing(
+        let events = event::events_by_type<rules::TokenUnwrapped<FLOW_ASSET>>();
+        assert!(events == vector[rules::token_unwrapped_for_testing<FLOW_ASSET>(
             object::id(&ledger),
             ALICE,
             b"id-alice",
@@ -336,8 +338,8 @@ module lockstream_adapters::flows_tests {
     fun consume_inflow_witness_mismatch_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, _regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
@@ -347,6 +349,7 @@ module lockstream_adapters::flows_tests {
             tok,
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &clock,
@@ -364,8 +367,8 @@ module lockstream_adapters::flows_tests {
     fun outflow_to_token_recredits_ledger_and_keeps_token() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
@@ -376,6 +379,7 @@ module lockstream_adapters::flows_tests {
             part,
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &clock,
@@ -392,8 +396,8 @@ module lockstream_adapters::flows_tests {
         );
         assert!(rl::balance_of(&ledger, ALICE) == 1000);
         assert!(rl::total_supply(&ledger) == 1000);
-        let events = event::events_by_type<rules::TokenWrapped>();
-        assert!(events == vector[rules::token_wrapped_for_testing(
+        let events = event::events_by_type<rules::TokenWrapped<FLOW_ASSET>>();
+        assert!(events == vector[rules::token_wrapped_for_testing<FLOW_ASSET>(
             object::id(&ledger),
             ALICE,
             b"id-alice",
@@ -435,7 +439,7 @@ module lockstream_adapters::flows_tests {
             &clock,
             s.ctx(),
         );
-        assert!(event::events_by_type<rules::TokenWrapped>().is_empty());
+        assert!(event::events_by_type<rules::TokenWrapped<FLOW_ASSET>>().is_empty());
         assert!(rl::balance_of(&ledger, ALICE) == 0);
 
         // No Token object produced either.

@@ -9,8 +9,9 @@ module lockstream_adapters::smoke_asset {
 ///
 /// Verification chain (all via lockstream main-package public interfaces, zero Phase 1 changes):
 /// 1. This package defines a test witness (SmokeAdapter, defining package = this package);
-/// 2. Guardian registers that witness cross-package via lockstream::compliance_registry::authorize_adapter
-///    (TypeName via with_defining_ids, ADR-015);
+/// 2. Platform-admin registers that witness cross-package via
+///    lockstream::regulated_registry::register_official_adapter (TypeName via with_defining_ids,
+///    ADR-015); this is the §3 global official-adapter set (default-on for all regulated assets).
 /// 3. lockstream::issuance::create_asset creates a real asset + compliance_registry::mint
 ///    issues to a KYC user;
 /// 4. Using that witness, token::to_coin → rules::verify_to_coin →
@@ -19,9 +20,10 @@ module lockstream_adapters::smoke_asset {
 ///    (rights-gate entry), with the ledger reconciled throughout.
 ///
 /// Supplementary verification: real adapter witness types (deepbook_adapter::DeepBookAdapter, etc.)
-/// can likewise be registered/revoked by the Guardian (witness values can only be instantiated
-/// by the adapter module itself; the authorization table matches on type only);
-/// unauthorized witnesses are rejected by rules with error 5005.
+/// can likewise be registered/deregistered by the platform-admin in the global official set
+/// (witness values can only be instantiated by the adapter module itself; the authorization table
+/// matches on type only); unauthorized witnesses (absent from official set, no per-asset override)
+/// are rejected by rules with error 5005.
 #[test_only]
 module lockstream_adapters::witness_smoke_tests {
     use std::type_name;
@@ -34,6 +36,7 @@ module lockstream_adapters::witness_smoke_tests {
     use lockstream::compliance_registry::{Self as cr, ComplianceRegistry};
     use lockstream::issuance;
     use lockstream::kyc::{Self, KycRegistry, Requirement};
+    use lockstream::regulated_registry::{Self, RegulatedAssetRegistry};
     use lockstream::rights_ledger::{Self as rl, RightsLedger};
     use lockstream::rules;
     use lockstream_adapters::clmm_adapter::ClmmAdapter;
@@ -56,13 +59,14 @@ module lockstream_adapters::witness_smoke_tests {
         kyc::new_requirement(vector[], vector[], 0)
     }
 
-    /// tx1 (ADMIN): KycRegistry singleton + create_asset (cross-package call to issuance);
-    /// tx2 (@0x0): DenyList singleton; tx3 (ADMIN): register issuer + attest ALICE.
+    /// tx1 (ADMIN): KycRegistry + RegulatedAssetRegistry singletons + create_asset (cross-package
+    /// call to issuance); tx2 (@0x0): DenyList singleton; tx3 (ADMIN): register issuer + attest ALICE.
     fun setup(
         s: &mut Scenario,
         clock: &Clock,
-    ): (ComplianceRegistry<SMOKE_ASSET>, RightsLedger<SMOKE_ASSET>, KycRegistry, TokenPolicy<SMOKE_ASSET>) {
+    ): (ComplianceRegistry<SMOKE_ASSET>, RightsLedger<SMOKE_ASSET>, KycRegistry, TokenPolicy<SMOKE_ASSET>, RegulatedAssetRegistry) {
         kyc::init_for_testing(s.ctx());
+        regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<SMOKE_ASSET>(),
             6,
@@ -87,7 +91,8 @@ module lockstream_adapters::witness_smoke_tests {
         let registry = s.take_shared<ComplianceRegistry<SMOKE_ASSET>>();
         let ledger = s.take_shared<RightsLedger<SMOKE_ASSET>>();
         let policy = s.take_shared<TokenPolicy<SMOKE_ASSET>>();
-        (registry, ledger, kyc_reg, policy)
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
+        (registry, ledger, kyc_reg, policy, regulated)
     }
 
     fun teardown(
@@ -95,11 +100,13 @@ module lockstream_adapters::witness_smoke_tests {
         ledger: RightsLedger<SMOKE_ASSET>,
         kyc_reg: KycRegistry,
         policy: TokenPolicy<SMOKE_ASSET>,
+        regulated: RegulatedAssetRegistry,
     ) {
         ts::return_shared(registry);
         ts::return_shared(ledger);
         ts::return_shared(kyc_reg);
         ts::return_shared(policy);
+        ts::return_shared(regulated);
     }
 
     /// Issuer mint (cr::mint cross-package call; DenyList suspension flag + KYC eligibility self-checked).
@@ -128,13 +135,14 @@ module lockstream_adapters::witness_smoke_tests {
     fun cross_package_witness_to_coin_from_coin_roundtrip() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
 
-        // Guardian authorizes this package's witness cross-package (TypeName via with_defining_ids)
+        // Platform-admin registers this package's witness in the global official-adapter set
+        // (TypeName via with_defining_ids; replaces per-asset cr::authorize_adapter).
         s.next_tx(ADMIN);
-        cr::authorize_adapter<SMOKE_ASSET, SmokeAdapter>(&mut registry, &clock, s.ctx());
-        assert!(cr::is_adapter_authorized(
-            &registry,
+        regulated_registry::register_official_adapter<SmokeAdapter>(&mut regulated, &clock, s.ctx());
+        assert!(regulated_registry::is_official_adapter(
+            &regulated,
             type_name::with_defining_ids<SmokeAdapter>(),
         ));
 
@@ -151,6 +159,7 @@ module lockstream_adapters::witness_smoke_tests {
             SmokeAdapter {},
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &mut to_coin_request,
@@ -182,7 +191,7 @@ module lockstream_adapters::witness_smoke_tests {
 
         token.keep(s.ctx());
         token_back.keep(s.ctx());
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, ledger, kyc_reg, policy, regulated);
         clock.destroy_for_testing();
         s.end();
     }
@@ -196,46 +205,52 @@ module lockstream_adapters::witness_smoke_tests {
     fun real_adapter_witness_types_registrable() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (registry, ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
 
+        // Platform-admin registers all three real adapter witnesses in the global official set.
+        // Witness values cannot be instantiated outside their modules; the authorization table
+        // matches on TypeName only — cross-package registration is fully reachable.
         s.next_tx(ADMIN);
-        cr::authorize_adapter<SMOKE_ASSET, DeepBookAdapter>(&mut registry, &clock, s.ctx());
-        cr::authorize_adapter<SMOKE_ASSET, ClmmAdapter>(&mut registry, &clock, s.ctx());
-        cr::authorize_adapter<SMOKE_ASSET, DlmmAdapter>(&mut registry, &clock, s.ctx());
-        assert!(cr::is_adapter_authorized(
-            &registry,
+        regulated_registry::register_official_adapter<DeepBookAdapter>(&mut regulated, &clock, s.ctx());
+        regulated_registry::register_official_adapter<ClmmAdapter>(&mut regulated, &clock, s.ctx());
+        regulated_registry::register_official_adapter<DlmmAdapter>(&mut regulated, &clock, s.ctx());
+        assert!(regulated_registry::is_official_adapter(
+            &regulated,
             type_name::with_defining_ids<DeepBookAdapter>(),
         ));
-        assert!(cr::is_adapter_authorized(
-            &registry,
+        assert!(regulated_registry::is_official_adapter(
+            &regulated,
             type_name::with_defining_ids<ClmmAdapter>(),
         ));
-        assert!(cr::is_adapter_authorized(
-            &registry,
+        assert!(regulated_registry::is_official_adapter(
+            &regulated,
             type_name::with_defining_ids<DlmmAdapter>(),
         ));
 
-        // Revocation path (§11.2: deprecated/compromised adapters must be deregistrable)
-        cr::revoke_adapter<SMOKE_ASSET, DeepBookAdapter>(&mut registry, &clock, s.ctx());
-        assert!(!cr::is_adapter_authorized(
-            &registry,
+        // Deregistration path (§11.2: deprecated/compromised adapters must be deregistrable
+        // from the global set; per-asset deny_adapter overrides remain available for finer control).
+        regulated_registry::deregister_official_adapter<DeepBookAdapter>(&mut regulated, &clock, s.ctx());
+        assert!(!regulated_registry::is_official_adapter(
+            &regulated,
             type_name::with_defining_ids<DeepBookAdapter>(),
         ));
 
-        teardown(registry, ledger, kyc_reg, policy);
+        teardown(registry, ledger, kyc_reg, policy, regulated);
         clock.destroy_for_testing();
         s.end();
     }
 
     // === Supplementary verification 2: unauthorized witness is still rejected (5005, Phase 1 semantics unchanged cross-package) ===
 
-    /// Calling to_coin without registering SmokeAdapter → rules 5005
-    /// (empty authorization table = to_coin effectively fully closed; this semantic holds for cross-package calls too).
+    /// Calling to_coin without registering SmokeAdapter in the official set → rules 5005
+    /// (no official adapter, no per-asset override = to_coin effectively fully closed;
+    /// this semantic holds for cross-package calls too).
     #[test, expected_failure(abort_code = 5005, location = lockstream::rules)]
     fun unauthorized_witness_rejected_cross_package() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy) = setup(&mut s, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
+        // do not register SmokeAdapter as official → 5005 EAdapterNotAuthorized
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
 
         s.next_tx(ALICE);
@@ -246,6 +261,7 @@ module lockstream_adapters::witness_smoke_tests {
             SmokeAdapter {},
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &mut request,

@@ -15,9 +15,9 @@ module lockstream_adapters::db_asset2 {
 ///
 /// Fixture scope:
 /// - lockstream side fully real: issuance::create_asset bootstraps a real asset + kyc attest +
-///   Guardian authorize_adapter<DB_ASSET, DeepBookAdapter>, rules checks are real; the
-///   regulated assets are recorded in the RegulatedAssetRegistry inside the fixtures
-///   (operational premise, ADR-016 §7.3: registration precedes authorize_adapter);
+///   platform-admin register_official_adapter<DeepBookAdapter> (§3 global official set),
+///   rules checks are real; the regulated assets are recorded in the RegulatedAssetRegistry
+///   inside the fixtures (operational premise, ADR-016 §7.3);
 /// - DeepBook side uses its own #[test_only] fixtures (registry::test_registry +
 ///   get_admin_cap_for_testing) via create_pool_admin to bootstrap a **whitelisted pool**
 ///   (zero fee rate, no DEEP price feed required). Non-whitelisted pools require a DEEP
@@ -168,15 +168,16 @@ module lockstream_adapters::deepbook_adapter_tests {
         ts::return_shared(dl);
     }
 
-    /// Guardian cross-package-authorizes this adapter's witness (prerequisite for the
-    /// to_coin gate inside inflow_from_token).
+    /// Platform-admin registers the DeepBookAdapter witness in the global official-adapter set
+    /// (default-on for all regulated assets; prerequisite for the to_coin gate inside
+    /// inflow_from_token under the new §3 authorization model).
     fun authorize_adapter(
         s: &mut Scenario,
-        registry: &mut ComplianceRegistry<DB_ASSET>,
+        regulated: &mut RegulatedAssetRegistry,
         clock: &Clock,
     ) {
         s.next_tx(ADMIN);
-        cr::authorize_adapter<DB_ASSET, DeepBookAdapter>(registry, clock, s.ctx());
+        regulated_registry::register_official_adapter<DeepBookAdapter>(regulated, clock, s.ctx());
     }
 
     /// Bootstraps a DeepBook whitelisted pool (deepbook #[test_only] fixtures: test_registry +
@@ -226,13 +227,14 @@ module lockstream_adapters::deepbook_adapter_tests {
         staker: &mut BalanceManagerStaker,
         policy: &TokenPolicy<T>,
         registry: &ComplianceRegistry<T>,
+        regulated: &RegulatedAssetRegistry,
         ledger: &mut RightsLedger<T>,
         kyc_reg: &KycRegistry,
         clock: &Clock,
         token: Token<T>,
     ) {
         let flow =
-            dba::inflow_from_token(token, policy, registry, ledger, kyc_reg, clock, s.ctx());
+            dba::inflow_from_token(token, policy, registry, regulated, ledger, kyc_reg, clock, s.ctx());
         dba::deposit(staker, kyc_reg, flow, clock, s.ctx());
     }
 
@@ -272,8 +274,8 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun regulated_deposit_withdraw_roundtrip() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
 
@@ -284,7 +286,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let mut tok = s.take_from_sender<Token<DB_ASSET>>();
         let part = tok.split(400, s.ctx());
         deposit_token(
-            &mut s, &mut staker, &policy, &registry, &mut ledger, &kyc_reg, &clock, part,
+            &mut s, &mut staker, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, part,
         );
         assert!(dba::manager_balance<DB_ASSET>(&staker) == 400);
         assert!(rl::balance_of(&ledger, ALICE) == 600);
@@ -389,8 +391,8 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun limit_order_place_and_cancel_base_regulated() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 100_000);
         let pool_id = setup_pool<DB_ASSET, SUI>(&mut s);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
@@ -399,7 +401,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let mut staker = s.take_from_sender<BalanceManagerStaker>();
         let tok = s.take_from_sender<Token<DB_ASSET>>();
         deposit_token(
-            &mut s, &mut staker, &policy, &registry, &mut ledger, &kyc_reg, &clock, tok,
+            &mut s, &mut staker, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, tok,
         );
         let mut db_pool = s.take_shared_by_id<Pool<DB_ASSET, SUI>>(pool_id);
 
@@ -448,8 +450,8 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun limit_order_place_and_cancel_quote_regulated() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 100_000);
         let pool_id = setup_pool<SUI, DB_ASSET>(&mut s);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
@@ -458,7 +460,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let mut staker = s.take_from_sender<BalanceManagerStaker>();
         let tok = s.take_from_sender<Token<DB_ASSET>>();
         deposit_token(
-            &mut s, &mut staker, &policy, &registry, &mut ledger, &kyc_reg, &clock, tok,
+            &mut s, &mut staker, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, tok,
         );
         let mut db_pool = s.take_shared_by_id<Pool<SUI, DB_ASSET>>(pool_id);
 
@@ -517,8 +519,8 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun market_order_fill_then_regulated_withdraw() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 200_000);
         let pool_id = setup_pool<DB_ASSET, SUI>(&mut s);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
@@ -530,7 +532,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let mut tok = s.take_from_sender<Token<DB_ASSET>>();
         let part = tok.split(100_000, s.ctx());
         deposit_token(
-            &mut s, &mut alice_staker, &policy, &registry, &mut ledger, &kyc_reg, &clock, part,
+            &mut s, &mut alice_staker, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, part,
         );
         tok.keep(s.ctx());
         let mut db_pool = s.take_shared_by_id<Pool<DB_ASSET, SUI>>(pool_id);
@@ -744,22 +746,22 @@ module lockstream_adapters::deepbook_adapter_tests {
         abort 0
     }
 
-    // === Rejection path: witness not authorized (rules 5005; Guardian not registered means
-    // fully closed — the gate now fires inside inflow_from_token's verify_to_coin) ===
+    // === Rejection path: witness not authorized (rules 5005; DeepBookAdapter not in the official
+    // set and no per-asset override → gate fires inside inflow_from_token's verify_to_coin) ===
 
     #[test, expected_failure(abort_code = 5005, location = lockstream::rules)]
     fun unauthorized_witness_deposit_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, _regulated) = setup(&mut s, &clock);
-        // do not call authorize_adapter
+        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
+        // do not call authorize_adapter — DeepBookAdapter absent from official set → 5005
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
 
         s.next_tx(ALICE);
         let tok = s.take_from_sender<Token<DB_ASSET>>();
         let _flow =
-            dba::inflow_from_token(tok, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            dba::inflow_from_token(tok, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         abort 0
     }
 
@@ -771,8 +773,8 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun locked_balance_deposit_rejected() {
         let mut s = ts::begin(ADMIN);
         let mut clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, _regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
 
         // Full-real IPO: offering with 100% locked until unlock_at = 500_000_000
@@ -820,7 +822,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let tok = s.take_from_sender<Token<DB_ASSET>>();
         assert!(tok.value() == 100_000);
         let _flow =
-            dba::inflow_from_token(tok, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            dba::inflow_from_token(tok, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         abort 0
     }
 
@@ -886,8 +888,8 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun withdraw_regulated_to_bare_coin_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, regulated) = setup(&mut s, &clock);
-        authorize_adapter(&mut s, &mut registry, &clock);
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        authorize_adapter(&mut s, &mut regulated, &clock);
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
 
@@ -895,7 +897,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let mut staker = s.take_from_sender<BalanceManagerStaker>();
         let tok = s.take_from_sender<Token<DB_ASSET>>();
         deposit_token(
-            &mut s, &mut staker, &policy, &registry, &mut ledger, &kyc_reg, &clock, tok,
+            &mut s, &mut staker, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, tok,
         );
         // Attempt to unload the regulated withdrawal as a bare Coin → 8402.
         let out = dba::withdraw<DB_ASSET>(&mut staker, &regulated, &kyc_reg, 100, &clock, s.ctx());
@@ -938,7 +940,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let mut staker = s.take_from_sender<BalanceManagerStaker>();
         let tok_c = s.take_from_sender<Token<DB_ASSET2>>();
         deposit_token(
-            &mut s, &mut staker, &policy_c, &registry_c, &mut ledger_c, &kyc_reg, &clock, tok_c,
+            &mut s, &mut staker, &policy_c, &registry_c, &regulated, &mut ledger_c, &kyc_reg, &clock, tok_c,
         );
         let out = dba::withdraw<DB_ASSET2>(&mut staker, &regulated, &kyc_reg, 100, &clock, s.ctx());
         flows::outflow_to_coin(out, &regulated, s.ctx());
@@ -952,11 +954,12 @@ module lockstream_adapters::deepbook_adapter_tests {
     fun deposit_inflow_from_other_adapter_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, policy, _regulated) = setup(&mut s, &clock);
-        // Guardian authorizes the rogue witness (so verify_to_coin passes and the test
-        // isolates the Q4 binding assertion in consume_inflow).
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        // Platform-admin registers the rogue witness as an official adapter (so verify_to_coin
+        // passes the authorization check and the test isolates the Q4 binding assertion in
+        // consume_inflow — dba::deposit must still reject the cross-witness envelope).
         s.next_tx(ADMIN);
-        cr::authorize_adapter<DB_ASSET, RogueAdapter>(&mut registry, &clock, s.ctx());
+        regulated_registry::register_official_adapter<RogueAdapter>(&mut regulated, &clock, s.ctx());
         mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 1000);
         new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
 
@@ -970,6 +973,7 @@ module lockstream_adapters::deepbook_adapter_tests {
             tok,
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &clock,
@@ -1142,12 +1146,8 @@ module lockstream_adapters::deepbook_adapter_tests {
         kyc::attest(&mut kyc_reg, ALICE, b"id-alice", HK, 1, EXPIRES, clock, s.ctx());
         kyc::attest(&mut kyc_reg, BOB, b"id-bob", HK, 1, EXPIRES, clock, s.ctx());
 
-        let mut registry_t = s.take_shared<ComplianceRegistry<DB_ASSET>>();
-        let mut registry_c = s.take_shared<ComplianceRegistry<DB_ASSET2>>();
-        if (authorize) {
-            cr::authorize_adapter<DB_ASSET, DeepBookAdapter>(&mut registry_t, clock, s.ctx());
-            cr::authorize_adapter<DB_ASSET2, DeepBookAdapter>(&mut registry_c, clock, s.ctx());
-        };
+        let registry_t = s.take_shared<ComplianceRegistry<DB_ASSET>>();
+        let registry_c = s.take_shared<ComplianceRegistry<DB_ASSET2>>();
         let ledger_t = s.take_shared<RightsLedger<DB_ASSET>>();
         let ledger_c = s.take_shared<RightsLedger<DB_ASSET2>>();
         let policy_t = s.take_shared<TokenPolicy<DB_ASSET>>();
@@ -1164,6 +1164,11 @@ module lockstream_adapters::deepbook_adapter_tests {
             &registry_c,
             s.ctx(),
         );
+        // When `authorize`, platform-admin registers DeepBookAdapter in the global official set
+        // (default-on for both regulated legs; replaces per-asset cr::authorize_adapter calls).
+        if (authorize) {
+            regulated_registry::register_official_adapter<DeepBookAdapter>(&mut regulated, clock, s.ctx());
+        };
         (registry_t, registry_c, ledger_t, ledger_c, kyc_reg, policy_t, policy_c, regulated)
     }
 
@@ -1223,7 +1228,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         let tok_c = s.take_from_sender<Token<DB_ASSET2>>();
         // Deposit the regulated quote through its OWN gate (DB_ASSET2 registry/ledger).
         deposit_token(
-            &mut s, &mut staker, &policy_c, &registry_c, &mut ledger_c, &kyc_reg, &clock, tok_c,
+            &mut s, &mut staker, &policy_c, &registry_c, &regulated, &mut ledger_c, &kyc_reg, &clock, tok_c,
         );
         let mut db_pool = s.take_shared_by_id<Pool<DB_ASSET, DB_ASSET2>>(pool_id);
 
@@ -1372,6 +1377,58 @@ module lockstream_adapters::deepbook_adapter_tests {
             &clock,
             s.ctx(),
         );
+        abort 0
+    }
+
+    // === §3 new-model tests: official-adapter default-on / per-asset deny override ===
+
+    /// Default-on: registering DeepBookAdapter as official (no per-asset override) →
+    /// inflow_from_token succeeds for DB_ASSET (positive path, §3 authorization model).
+    #[test]
+    fun official_adapter_default_on_inflow_succeeds() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        // Register official: no per-asset override, default-on for all regulated assets.
+        s.next_tx(ADMIN);
+        regulated_registry::register_official_adapter<DeepBookAdapter>(&mut regulated, &clock, s.ctx());
+        mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 500);
+        new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
+
+        s.next_tx(ALICE);
+        let mut staker = s.take_from_sender<BalanceManagerStaker>();
+        let tok = s.take_from_sender<Token<DB_ASSET>>();
+        let flow =
+            dba::inflow_from_token(tok, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
+        dba::deposit(&mut staker, &kyc_reg, flow, &clock, s.ctx());
+        assert!(dba::manager_balance<DB_ASSET>(&staker) == 500);
+        assert!(rl::balance_of(&ledger, ALICE) == 0);
+        s.return_to_sender(staker);
+
+        teardown(registry, ledger, kyc_reg, policy, regulated);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
+    /// Per-asset deny_adapter overrides official → inflow aborts 5005
+    /// (Guardian opts DB_ASSET out of the global default; §3 override semantics).
+    #[test, expected_failure(abort_code = 5005, location = lockstream::rules)]
+    fun deny_adapter_override_blocks_official_inflow() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, policy, mut regulated) = setup(&mut s, &clock);
+        // Register official globally, then deny for this specific asset via override.
+        s.next_tx(ADMIN);
+        regulated_registry::register_official_adapter<DeepBookAdapter>(&mut regulated, &clock, s.ctx());
+        cr::deny_adapter<DB_ASSET, DeepBookAdapter>(&mut registry, &clock, s.ctx());
+        mint_to(&mut s, &mut registry, &mut ledger, &kyc_reg, &clock, ALICE, 500);
+        new_staker(&mut s, &registry, &kyc_reg, &clock, ALICE);
+
+        s.next_tx(ALICE);
+        let tok = s.take_from_sender<Token<DB_ASSET>>();
+        // deny_adapter override wins → 5005 EAdapterNotAuthorized
+        let _flow =
+            dba::inflow_from_token(tok, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         abort 0
     }
 }

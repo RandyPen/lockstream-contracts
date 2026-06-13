@@ -65,7 +65,10 @@ const EDividendTokenNotWhitelisted: u64 = 7006;
 /// Global event has no single identity; per-user income is aggregated via DividendClaimed
 /// and ledger events.
 /// D3: no claim_deadline field — unclaimed dividends in Phase 1 are held indefinitely (§8.2).
-public struct DividendDistributed has copy, drop {
+/// Generic over (T, R): indexers filter by MoveEventType<...::DividendDistributed<T, R>> per
+/// asset and payout currency. The former `token: TypeName` field is dropped — R is now the
+/// generic filter dimension, so duplicating it as a property is redundant.
+public struct DividendDistributed<phantom T, phantom R> has copy, drop {
     ledger: ID,
     /// Gross distribution amount (R; equals net amount when the on-chain distribute call
     /// already receives the net — withholding mapped in the upstream custody layer, §8.4)
@@ -79,8 +82,11 @@ public struct DividendDistributed has copy, drop {
     timestamp_ms: u64,
 }
 
-/// §8.2 Claim
-public struct DividendClaimed has copy, drop {
+/// §8.2 Claim.
+/// Generic over (T, R): indexers filter by MoveEventType<...::DividendClaimed<T, R>> per asset
+/// and payout currency. The former `token: TypeName` field is dropped — R is now the generic
+/// filter dimension, so duplicating it as a property is redundant.
+public struct DividendClaimed<phantom T, phantom R> has copy, drop {
     ledger: ID,
     claimer: address,
     identity_id: vector<u8>,
@@ -94,13 +100,18 @@ public struct DividendClaimed has copy, drop {
 
 /// DIV-M1 Guardian added a coin type to the dividend whitelist (admin action; no Clock in the
 /// entry-point signature, so no timestamp — the emitting transaction is the on-chain record).
-public struct DividendTokenWhitelisted has copy, drop {
+/// Generic over T (asset-level management): indexers filter by MoveEventType per asset. The
+/// whitelisted coin type R is the data payload (not the filter dimension here), so it is kept as
+/// the `token: TypeName` property rather than promoted to a generic parameter.
+public struct DividendTokenWhitelisted<phantom T> has copy, drop {
     ledger: ID,
     token: std::type_name::TypeName,
 }
 
 /// DIV-M1 Guardian removed a coin type from the dividend whitelist.
-public struct DividendTokenUnwhitelisted has copy, drop {
+/// Generic over T (asset-level management); the whitelisted coin type R stays a `token: TypeName`
+/// property (data payload, not the filter dimension).
+public struct DividendTokenUnwhitelisted<phantom T> has copy, drop {
     ledger: ID,
     token: std::type_name::TypeName,
 }
@@ -147,7 +158,7 @@ public fun distribute<T, R>(
     let total_supply = rights_ledger::total_supply(ledger);
     let acc_per_share = rights_ledger::add_distribution<T, R>(ledger, payment.into_balance());
 
-    event::emit(DividendDistributed {
+    event::emit(DividendDistributed<T, R> {
         ledger: object::id(ledger),
         gross_amount,
         total_supply,
@@ -176,7 +187,7 @@ public fun whitelist_dividend_token<T, R>(
     compliance_registry::assert_guardian(registry, ctx.sender());
     let token = type_name::with_defining_ids<R>();
     rights_ledger::add_dividend_token<T>(ledger, token);
-    event::emit(DividendTokenWhitelisted { ledger: object::id(ledger), token });
+    event::emit(DividendTokenWhitelisted<T> { ledger: object::id(ledger), token });
 }
 
 /// DIV-M1 Guardian removes dividend coin type R from the whitelist: subsequent distribute<T, R>
@@ -192,7 +203,7 @@ public fun unwhitelist_dividend_token<T, R>(
     compliance_registry::assert_guardian(registry, ctx.sender());
     let token = type_name::with_defining_ids<R>();
     rights_ledger::remove_dividend_token<T>(ledger, token);
-    event::emit(DividendTokenUnwhitelisted { ledger: object::id(ledger), token });
+    event::emit(DividendTokenUnwhitelisted<T> { ledger: object::id(ledger), token });
 }
 
 // === Claiming (claim pattern, §8.2) ===
@@ -239,7 +250,7 @@ public fun claim<T, R>(
     // framework adds test support. See technical-design.md §8.2 implementation note.
     transfer::public_transfer(coin::from_balance(payout, ctx), claimer);
 
-    event::emit(DividendClaimed {
+    event::emit(DividendClaimed<T, R> {
         ledger: object::id(ledger),
         claimer,
         identity_id: kyc::identity_of(kyc, claimer),

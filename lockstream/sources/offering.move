@@ -37,6 +37,7 @@
 ///   into Issuer net proceeds].
 module lockstream::offering;
 
+use std::type_name::{Self, TypeName};
 use sui::balance::{Self, Balance};
 use sui::clock::Clock;
 use sui::coin::{Self, Coin};
@@ -196,10 +197,16 @@ public struct OfferingCreated has copy, drop {
     close_at: u64,
     soft_cap: u64,
     timestamp_ms: u64,
+    /// Coin type address (0x<pkg>::<module>::<TYPE>) of the offered asset T; the canonical CA
+    /// for off-chain indexing.
+    ca: TypeName,
+    /// Coin type address of the raise/subscription currency R.
+    raise_ca: TypeName,
 }
 
-/// §7.3-1 Subscription placed
-public struct Subscribed has copy, drop {
+/// §7.3-1 Subscription placed.
+/// Generic over (T, R) so indexers can filter by MoveEventType<...::Subscribed<T, R>> per asset/raise pair.
+public struct Subscribed<phantom T, phantom R> has copy, drop {
     offering: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -210,8 +217,9 @@ public struct Subscribed has copy, drop {
     timestamp_ms: u64,
 }
 
-/// §7.3-1 In-window withdrawal
-public struct SubscriptionWithdrawn has copy, drop {
+/// §7.3-1 In-window withdrawal.
+/// Generic over (T, R) for per-asset event filtering.
+public struct SubscriptionWithdrawn<phantom T, phantom R> has copy, drop {
     offering: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -221,16 +229,18 @@ public struct SubscriptionWithdrawn has copy, drop {
 }
 
 /// §7.3-2 Closed: settled = false means soft_cap was not reached and the offering transitions
-/// to Cancelled for full refunds
-public struct OfferingClosed has copy, drop {
+/// to Cancelled for full refunds.
+/// Generic over (T, R) for per-asset event filtering.
+public struct OfferingClosed<phantom T, phantom R> has copy, drop {
     offering: ID,
     total_subscribed: u64,
     settled: bool,
     timestamp_ms: u64,
 }
 
-/// §7.3-3 Allocation claimed (mint Token + lockup table + refund excess R)
-public struct AllocationClaimed has copy, drop {
+/// §7.3-3 Allocation claimed (mint Token + lockup table + refund excess R).
+/// Generic over (T, R) for per-asset event filtering.
+public struct AllocationClaimed<phantom T, phantom R> has copy, drop {
     offering: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -244,8 +254,9 @@ public struct AllocationClaimed has copy, drop {
 }
 
 /// §7.3-2 / §7.5 Full refund claim after cancellation (claimable indefinitely; no forfeiture
-/// clause)
-public struct RefundClaimed has copy, drop {
+/// clause).
+/// Generic over (T, R) for per-asset event filtering.
+public struct RefundClaimed<phantom T, phantom R> has copy, drop {
     offering: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -254,8 +265,9 @@ public struct RefundClaimed has copy, drop {
 }
 
 /// §7.3-4 Issuer withdraws fundraising proceeds (claimable in batches as claims settle;
-/// event emitted per withdrawal)
-public struct ProceedsWithdrawn has copy, drop {
+/// event emitted per withdrawal).
+/// Generic over (T, R) for per-asset event filtering.
+public struct ProceedsWithdrawn<phantom T, phantom R> has copy, drop {
     offering: ID,
     /// Withdrawn amount (net of platform fee)
     amount: u64,
@@ -266,8 +278,9 @@ public struct ProceedsWithdrawn has copy, drop {
     timestamp_ms: u64,
 }
 
-/// §7.3 Issuer cancels before Settled (transitions to full-refund channel)
-public struct OfferingCancelled has copy, drop {
+/// §7.3 Issuer cancels before Settled (transitions to full-refund channel).
+/// Generic over (T, R) for per-asset event filtering.
+public struct OfferingCancelled<phantom T, phantom R> has copy, drop {
     offering: ID,
     timestamp_ms: u64,
 }
@@ -353,6 +366,8 @@ public fun create_offering<T, R>(
         close_at,
         soft_cap,
         timestamp_ms: now,
+        ca: type_name::with_defining_ids<T>(),
+        raise_ca: type_name::with_defining_ids<R>(),
     });
     offering_id
 }
@@ -380,7 +395,7 @@ public fun cancel<T, R>(
         EWrongStatus,
     );
     offering.status = STATUS_CANCELLED;
-    event::emit(OfferingCancelled {
+    event::emit(OfferingCancelled<T, R> {
         offering: object::id(offering),
         timestamp_ms: clock.timestamp_ms(),
     });
@@ -425,7 +440,7 @@ public fun withdraw_proceeds<T, R>(
     offering.fee_reserved = fee_total;
     offering.gross_withdrawn_total = new_gross_total;
 
-    event::emit(ProceedsWithdrawn {
+    event::emit(ProceedsWithdrawn<T, R> {
         offering: object::id(offering),
         amount: net,
         fee_amount: fee,
@@ -533,7 +548,7 @@ public fun subscribe<T, R>(
         offering.subscriptions.add(sender, SubInfo { identity_id, amount, claimed: false });
     };
 
-    event::emit(Subscribed {
+    event::emit(Subscribed<T, R> {
         offering: object::id(offering),
         addr: sender,
         identity_id,
@@ -607,7 +622,7 @@ public fun withdraw_subscription<T, R>(
     // Key must exist: sender has a subscription ⟹ the account was created during subscribe.
     *offering.identity_subscribed.borrow_mut(identity_id) = identity_total;
 
-    event::emit(SubscriptionWithdrawn {
+    event::emit(SubscriptionWithdrawn<T, R> {
         offering: object::id(offering),
         addr: sender,
         identity_id,
@@ -643,7 +658,7 @@ public fun close<T, R>(
     let settled = offering.total_subscribed >= offering.soft_cap;
     offering.status = if (settled) STATUS_SETTLED else STATUS_CANCELLED;
 
-    event::emit(OfferingClosed {
+    event::emit(OfferingClosed<T, R> {
         offering: object::id(offering),
         total_subscribed: offering.total_subscribed,
         settled,
@@ -748,7 +763,7 @@ public fun claim<T, R>(
         );
     };
 
-    event::emit(AllocationClaimed {
+    event::emit(AllocationClaimed<T, R> {
         offering: object::id(offering),
         addr: sender,
         identity_id,
@@ -784,7 +799,7 @@ public fun claim_refund<T, R>(
     let amount = sub.amount;
     let identity_id = sub.identity_id;
 
-    event::emit(RefundClaimed {
+    event::emit(RefundClaimed<T, R> {
         offering: object::id(offering),
         addr: sender,
         identity_id,

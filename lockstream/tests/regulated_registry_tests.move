@@ -1,6 +1,8 @@
-/// RegulatedAssetRegistry unit tests (Phase 1 of the ADP-M2 / ADP-H1 fix): permissionless
-/// proof-gated registration, the is_regulated view, append-only idempotency, and the
-/// RegulatedAssetRegistered event firing exactly once on first registration.
+/// RegulatedAssetRegistry unit tests: permissionless proof-gated registration, the is_regulated
+/// view, append-only idempotency, and the RegulatedAssetRegistered event firing exactly once on
+/// first registration; plus the new-model surface — the platform-gated official-adapter set
+/// (register / deregister / is_official_adapter, ENotPlatformAdmin gating) and the two-step
+/// platform_admin transfer (propose / accept / cancel, ENoPendingTransfer / ENotPendingHolder).
 ///
 /// A genuine ComplianceRegistry<TEST_ASSET> is constructed via issuance::create_asset (the same
 /// OTW-synthesis pattern used by the compliance_registry / issuance tests) so the proof gate is
@@ -8,6 +10,7 @@
 #[test_only]
 module lockstream::regulated_registry_tests {
     use std::type_name;
+    use sui::clock;
     use sui::event;
     use sui::test_scenario::{Self as ts, Scenario};
     use sui::test_utils;
@@ -17,11 +20,19 @@ module lockstream::regulated_registry_tests {
     use lockstream::regulated_registry::{Self as rr, RegulatedAssetRegistry, RegulatedAssetRegistered};
     use lockstream::test_asset::TEST_ASSET;
 
+    /// Deployer = initial platform_admin (set by init to the init sender).
     const ADMIN: address = @0xAD;
+    /// A non-platform-admin address used to exercise the ENotPlatformAdmin gate and the
+    /// two-step transfer negative cases.
+    const ALICE: address = @0xA1;
+    const BOB: address = @0xB0;
 
     /// A second restricted-asset OTW shape that is never issued, used to assert that an
     /// unregistered type reads back as not-regulated.
     public struct OTHER_ASSET has drop {}
+
+    /// Dummy adapter witness used for the official-adapter set tests (the `<W>` type param).
+    public struct TestAdapter has drop {}
 
     fun open_requirement(): Requirement {
         kyc::new_requirement(vector[], vector[], 0)
@@ -115,5 +126,111 @@ module lockstream::regulated_registry_tests {
 
         teardown(registry, proof);
         s.end();
+    }
+
+    // === Official adapter set (§3 global default; platform-gated, two entry points) ===
+
+    /// platform_admin (= ADMIN, the init sender) registers an official adapter →
+    /// is_official_adapter true; deregister → false. Key via type_name::with_defining_ids<W>().
+    #[test]
+    fun register_then_deregister_official_adapter() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, proof) = setup(&mut s);
+
+        let adapter = type_name::with_defining_ids<TestAdapter>();
+        // Empty official set initially.
+        assert!(!rr::is_official_adapter(&registry, adapter));
+
+        rr::register_official_adapter<TestAdapter>(&mut registry, &clock, s.ctx());
+        assert!(rr::is_official_adapter(&registry, adapter));
+
+        rr::deregister_official_adapter<TestAdapter>(&mut registry, &clock, s.ctx());
+        assert!(!rr::is_official_adapter(&registry, adapter));
+
+        teardown(registry, proof);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
+    /// A non-platform-admin (ALICE) registering an official adapter → ENotPlatformAdmin (2200).
+    #[test, expected_failure(abort_code = 2200, location = lockstream::regulated_registry)]
+    fun register_official_adapter_unauthorized() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, _proof) = setup(&mut s);
+        s.next_tx(ALICE);
+        rr::register_official_adapter<TestAdapter>(&mut registry, &clock, s.ctx());
+        abort 0
+    }
+
+    // === Platform admin transfer (propose/accept two-step) ===
+
+    /// propose → accept transfers the platform_admin role to the nominee, clearing the pending slot;
+    /// the new admin can then manage the official set.
+    #[test]
+    fun propose_then_accept_platform_admin() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, proof) = setup(&mut s);
+
+        assert!(rr::platform_admin(&registry) == ADMIN);
+        assert!(rr::pending_platform_admin(&registry).is_none());
+
+        rr::propose_platform_admin(&mut registry, ALICE, &clock, s.ctx());
+        // propose does not change the current holder.
+        assert!(rr::platform_admin(&registry) == ADMIN);
+        assert!(rr::pending_platform_admin(&registry) == option::some(ALICE));
+
+        s.next_tx(ALICE);
+        rr::accept_platform_admin(&mut registry, &clock, s.ctx());
+        assert!(rr::platform_admin(&registry) == ALICE);
+        // accept clears the nomination.
+        assert!(rr::pending_platform_admin(&registry).is_none());
+
+        // The new admin governs the official set; the former admin no longer may.
+        rr::register_official_adapter<TestAdapter>(&mut registry, &clock, s.ctx());
+        assert!(rr::is_official_adapter(&registry, type_name::with_defining_ids<TestAdapter>()));
+
+        teardown(registry, proof);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
+    /// accept by the wrong address (not the nominee) → ENotPendingHolder (2202).
+    #[test, expected_failure(abort_code = 2202, location = lockstream::regulated_registry)]
+    fun accept_platform_admin_by_wrong_address_aborts() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, _proof) = setup(&mut s);
+        rr::propose_platform_admin(&mut registry, ALICE, &clock, s.ctx());
+        s.next_tx(BOB);
+        rr::accept_platform_admin(&mut registry, &clock, s.ctx());
+        abort 0
+    }
+
+    /// An outsider (non-platform-admin) proposing a transfer → ENotPlatformAdmin (2200).
+    #[test, expected_failure(abort_code = 2200, location = lockstream::regulated_registry)]
+    fun propose_platform_admin_unauthorized() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, _proof) = setup(&mut s);
+        s.next_tx(ALICE);
+        rr::propose_platform_admin(&mut registry, ALICE, &clock, s.ctx());
+        abort 0
+    }
+
+    /// cancel clears the nomination; a subsequent accept by the (former) nominee → ENoPendingTransfer (2201).
+    #[test, expected_failure(abort_code = 2201, location = lockstream::regulated_registry)]
+    fun cancel_platform_admin_proposal_blocks_accept() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, _proof) = setup(&mut s);
+        rr::propose_platform_admin(&mut registry, ALICE, &clock, s.ctx());
+        rr::cancel_platform_admin_proposal(&mut registry, &clock, s.ctx());
+        assert!(rr::pending_platform_admin(&registry).is_none());
+        s.next_tx(ALICE);
+        rr::accept_platform_admin(&mut registry, &clock, s.ctx());
+        abort 0
     }
 }

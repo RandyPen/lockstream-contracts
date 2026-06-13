@@ -151,6 +151,7 @@ public(package) fun inflow_from_token<T, W: drop>(
     token: Token<T>,
     policy: &TokenPolicy<T>,
     registry: &ComplianceRegistry<T>,
+    regulated: &RegulatedAssetRegistry,
     ledger: &mut RightsLedger<T>,
     kyc: &KycRegistry,
     clock: &Clock,
@@ -158,7 +159,7 @@ public(package) fun inflow_from_token<T, W: drop>(
 ): Inflow<T> {
     let adapter = type_name::with_defining_ids<W>();
     let (coin, mut request) = token::to_coin(token, ctx);
-    rules::verify_to_coin(witness, policy, registry, ledger, kyc, &mut request, clock, ctx);
+    rules::verify_to_coin(witness, policy, registry, regulated, ledger, kyc, &mut request, clock, ctx);
     let (_action, _amount, _sender, _recipient) = token::confirm_request(policy, request, ctx);
     Inflow { balance: coin.into_balance(), regulated: true, adapter: option::some(adapter) }
 }

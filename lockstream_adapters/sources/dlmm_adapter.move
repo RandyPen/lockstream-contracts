@@ -100,6 +100,7 @@ use sui::event;
 use sui::token::{Token, TokenPolicy};
 use lockstream::compliance_registry::ComplianceRegistry;
 use lockstream::kyc::{Self, KycRegistry};
+use lockstream::regulated_registry::RegulatedAssetRegistry;
 use lockstream::rights_ledger::RightsLedger;
 use lockstream_adapters::flows::{Self, Inflow, LegProof, Outflow};
 use lockstream_adapters::stakers::{Self, DlmmPositionStaker};
@@ -140,7 +141,8 @@ public struct DlmmAdapter has drop {}
 /// Open position: Position wrapped into DlmmPositionStaker and sent to sender.
 /// amount_a/amount_b = actual gross amount deposited into the pool at open
 /// (change is not counted).
-public struct DlmmPositionOpened has copy, drop {
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct DlmmPositionOpened<phantom A, phantom B> has copy, drop {
     staker: ID,
     pool: ID,
     position: ID,
@@ -151,8 +153,9 @@ public struct DlmmPositionOpened has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Add liquidity (amount_a/amount_b = actual gross amount deposited into the pool; change not counted)
-public struct DlmmLiquidityAdded has copy, drop {
+/// Add liquidity (amount_a/amount_b = actual gross amount deposited into the pool; change not counted).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct DlmmLiquidityAdded<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -162,8 +165,9 @@ public struct DlmmLiquidityAdded has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Remove liquidity (amount_a/amount_b = actual gross amount withdrawn from the pool)
-public struct DlmmLiquidityRemoved has copy, drop {
+/// Remove liquidity (amount_a/amount_b = actual gross amount withdrawn from the pool).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct DlmmLiquidityRemoved<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -173,8 +177,9 @@ public struct DlmmLiquidityRemoved has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Collect fee (gross amount)
-public struct DlmmFeeCollected has copy, drop {
+/// Collect fee (gross amount).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct DlmmFeeCollected<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -184,8 +189,11 @@ public struct DlmmFeeCollected has copy, drop {
     timestamp_ms: u64,
 }
 
-/// Collect mining reward (gross amount; reward = TypeName of the reward coin)
-public struct DlmmRewardCollected has copy, drop {
+/// Collect mining reward (gross amount; reward = TypeName of the reward coin).
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin;
+/// the reward coin R is not a pool-leg filter dimension, so it stays as the
+/// `reward: TypeName` attribute rather than a generic parameter.
+public struct DlmmRewardCollected<phantom A, phantom B> has copy, drop {
     pool: ID,
     position: ID,
     addr: address,
@@ -197,7 +205,8 @@ public struct DlmmRewardCollected has copy, drop {
 
 /// Swap (amount_in = actual gross amount deposited into the pool (including protocol fee),
 /// amount_out = actual gross amount withdrawn from the pool)
-public struct DlmmSwapped has copy, drop {
+/// Generic over the pool's two legs <A, B> for off-chain filtering by pool/coin.
+public struct DlmmSwapped<phantom A, phantom B> has copy, drop {
     pool: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -219,12 +228,13 @@ public fun inflow_from_token<T>(
     token: Token<T>,
     policy: &TokenPolicy<T>,
     registry: &ComplianceRegistry<T>,
+    regulated: &RegulatedAssetRegistry,
     ledger: &mut RightsLedger<T>,
     kyc: &KycRegistry,
     clock: &Clock,
     ctx: &mut TxContext,
 ): Inflow<T> {
-    flows::inflow_from_token(DlmmAdapter {}, token, policy, registry, ledger, kyc, clock, ctx)
+    flows::inflow_from_token(DlmmAdapter {}, token, policy, registry, regulated, ledger, kyc, clock, ctx)
 }
 
 // === Open position (cert hot-potato core; DLMM opens with immediate
@@ -405,7 +415,7 @@ public fun collect_reward<A, B, R>(
 ): Outflow<R> {
     flows::assert_legs<A, B>(&proof_a, &proof_b, ctx);
     let balance_reward = collect_reward_core<A, B, R>(staker, config, versioned, pool, ctx);
-    event::emit(DlmmRewardCollected {
+    event::emit(DlmmRewardCollected<A, B> {
         pool: object::id(pool),
         position: stakers::dlmm_position_id(staker),
         addr: ctx.sender(),
@@ -531,7 +541,7 @@ fun open_position_core<A, B>(
     let position_id = object::id(&position);
     let pool_id = object::id(pool);
     let staker_id = stakers::wrap_dlmm_position(position, pool_id, ctx);
-    event::emit(DlmmPositionOpened {
+    event::emit(DlmmPositionOpened<A, B> {
         staker: staker_id,
         pool: pool_id,
         position: position_id,
@@ -742,7 +752,7 @@ fun emit_liquidity_added<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(DlmmLiquidityAdded {
+    event::emit(DlmmLiquidityAdded<A, B> {
         pool: object::id(pool),
         position: stakers::dlmm_position_id(staker),
         addr: ctx.sender(),
@@ -762,7 +772,7 @@ fun emit_liquidity_removed<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(DlmmLiquidityRemoved {
+    event::emit(DlmmLiquidityRemoved<A, B> {
         pool: object::id(pool),
         position: stakers::dlmm_position_id(staker),
         addr: ctx.sender(),
@@ -782,7 +792,7 @@ fun emit_fee_collected<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(DlmmFeeCollected {
+    event::emit(DlmmFeeCollected<A, B> {
         pool: object::id(pool),
         position: stakers::dlmm_position_id(staker),
         addr: ctx.sender(),
@@ -802,7 +812,7 @@ fun emit_swapped<A, B>(
     clock: &Clock,
     ctx: &TxContext,
 ) {
-    event::emit(DlmmSwapped {
+    event::emit(DlmmSwapped<A, B> {
         pool: object::id(pool),
         addr: ctx.sender(),
         identity_id: kyc::identity_of(kyc, ctx.sender()),

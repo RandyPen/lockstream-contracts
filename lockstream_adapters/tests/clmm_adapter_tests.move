@@ -155,7 +155,7 @@ module lockstream_adapters::clmm_adapter_tests {
             s.ctx(),
         );
         if (authorize) {
-            cr::authorize_adapter<CLMM_ASSET_X, ClmmAdapter>(&mut registry, clock, s.ctx());
+            regulated_registry::register_official_adapter<ClmmAdapter>(&mut regulated, clock, s.ctx());
         };
         ts::return_shared(registry);
         ts::return_shared(regulated);
@@ -225,8 +225,7 @@ module lockstream_adapters::clmm_adapter_tests {
             &registry_y,
             s.ctx(),
         );
-        cr::authorize_adapter<CLMM_ASSET_X, ClmmAdapter>(&mut registry_x, clock, s.ctx());
-        cr::authorize_adapter<CLMM_ASSET_Y, ClmmAdapter>(&mut registry_y, clock, s.ctx());
+        regulated_registry::register_official_adapter<ClmmAdapter>(&mut regulated, clock, s.ctx());
         ts::return_shared(registry_x);
         ts::return_shared(registry_y);
         ts::return_shared(regulated);
@@ -339,7 +338,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let proof_a = flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, clock, s.ctx());
         let proof_b = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
         let in_a =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, clock, s.ctx());
         let in_b = flows::inflow_from_coin<OPEN_USD>(
             &regulated,
             coin::mint_for_testing<OPEN_USD>(MINT, s.ctx()),
@@ -521,7 +520,7 @@ module lockstream_adapters::clmm_adapter_tests {
                 flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
             let proof_b = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
             let in_a = adapter::inflow_from_token(
-                token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+                token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
             );
             let (rest_in, swap_out) = adapter::swap_a2b(
                 &config,
@@ -623,7 +622,7 @@ module lockstream_adapters::clmm_adapter_tests {
                 flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
             let proof_b = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
             let in_a = adapter::inflow_from_token(
-                token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx(),
+                token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx(),
             );
             let (rest_in, out) = adapter::swap_a2b(
                 &config,
@@ -746,7 +745,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let proof_a = flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
         let proof_b = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
         let in_a =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         // Exact-in 10_000 yields an output well below MINT; set the floor to MINT to force the guard
         let (_rest_in, _out) = adapter::swap_a2b(
             &config,
@@ -794,7 +793,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let proof_a = flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
         let proof_b = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
         let in_a =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         // Open-side supply (10) is far below the ~48.8k owed for DELTA → 8202
         let in_b = flows::inflow_from_coin<OPEN_USD>(
             &regulated,
@@ -870,6 +869,7 @@ module lockstream_adapters::clmm_adapter_tests {
             let mut ledger_y = s.take_shared<RightsLedger<CLMM_ASSET_Y>>();
             let policy_x = s.take_shared<TokenPolicy<CLMM_ASSET_X>>();
             let policy_y = s.take_shared<TokenPolicy<CLMM_ASSET_Y>>();
+            let regulated = s.take_shared<RegulatedAssetRegistry>();
             let kyc_reg = s.take_shared<KycRegistry>();
             let token_x = s.take_from_address<Token<CLMM_ASSET_X>>(ALICE);
             let token_y = s.take_from_address<Token<CLMM_ASSET_Y>>(ALICE);
@@ -879,10 +879,10 @@ module lockstream_adapters::clmm_adapter_tests {
             let proof_b =
                 flows::prove_regulated_leg<CLMM_ASSET_Y>(&registry_y, &kyc_reg, &clock, s.ctx());
             let in_a = adapter::inflow_from_token(
-                token_x, &policy_x, &registry_x, &mut ledger_x, &kyc_reg, &clock, s.ctx(),
+                token_x, &policy_x, &registry_x, &regulated, &mut ledger_x, &kyc_reg, &clock, s.ctx(),
             );
             let in_b = adapter::inflow_from_token(
-                token_y, &policy_y, &registry_y, &mut ledger_y, &kyc_reg, &clock, s.ctx(),
+                token_y, &policy_y, &registry_y, &regulated, &mut ledger_y, &kyc_reg, &clock, s.ctx(),
             );
             let (rest_a, rest_b) = adapter::add_liquidity(
                 &mut staker,
@@ -913,6 +913,7 @@ module lockstream_adapters::clmm_adapter_tests {
             ts::return_shared(ledger_y);
             ts::return_shared(policy_x);
             ts::return_shared(policy_y);
+            ts::return_shared(regulated);
             ts::return_shared(kyc_reg);
             (in_a, in_b)
         };
@@ -927,6 +928,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let mut ledger_y = s.take_shared<RightsLedger<CLMM_ASSET_Y>>();
         let policy_x = s.take_shared<TokenPolicy<CLMM_ASSET_X>>();
         let policy_y = s.take_shared<TokenPolicy<CLMM_ASSET_Y>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let kyc_reg = s.take_shared<KycRegistry>();
         let token_x = s.take_from_address<Token<CLMM_ASSET_X>>(ALICE);
         let (a0, b0) = pool_balances(&pool);
@@ -935,7 +937,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let proof_b =
             flows::prove_regulated_leg<CLMM_ASSET_Y>(&registry_y, &kyc_reg, &clock, s.ctx());
         let in_x = adapter::inflow_from_token(
-            token_x, &policy_x, &registry_x, &mut ledger_x, &kyc_reg, &clock, s.ctx(),
+            token_x, &policy_x, &registry_x, &regulated, &mut ledger_x, &kyc_reg, &clock, s.ctx(),
         );
         let (rest_in, out) = adapter::swap_a2b(
             &config,
@@ -966,6 +968,7 @@ module lockstream_adapters::clmm_adapter_tests {
         ts::return_shared(ledger_y);
         ts::return_shared(policy_x);
         ts::return_shared(policy_y);
+        ts::return_shared(regulated);
         ts::return_shared(kyc_reg);
 
         // Output Token<Y> lands on ALICE (INV-7/INV-16: no restricted Coin exits the adapter)
@@ -1488,7 +1491,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let proof_x = flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
         let proof_usd = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
         let in_a =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         // Legs swapped: the A leg expects CLMM_ASSET_X but gets the OPEN_USD proof.
         let (_rest_in, _out) = adapter::swap_a2b<CLMM_ASSET_X, OPEN_USD>(
             &config,
@@ -1515,13 +1518,13 @@ module lockstream_adapters::clmm_adapter_tests {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
         setup_x(&mut s, &clock, true);
-        // Guardian authorizes the rogue witness (so verify_to_coin passes and the test
+        // Register rogue witness as official adapter (so verify_to_coin passes and the test
         // isolates the Q4 binding assertion in consume_inflow).
         s.next_tx(ADMIN);
         {
-            let mut registry = s.take_shared<ComplianceRegistry<CLMM_ASSET_X>>();
-            cr::authorize_adapter<CLMM_ASSET_X, RogueAdapter>(&mut registry, &clock, s.ctx());
-            ts::return_shared(registry);
+            let mut regulated = s.take_shared<RegulatedAssetRegistry>();
+            regulated_registry::register_official_adapter<RogueAdapter>(&mut regulated, &clock, s.ctx());
+            ts::return_shared(regulated);
         };
         mint_x(&mut s, &clock, ALICE, MINT);
 
@@ -1543,6 +1546,7 @@ module lockstream_adapters::clmm_adapter_tests {
             token,
             &policy,
             &registry,
+            &regulated,
             &mut ledger,
             &kyc_reg,
             &clock,
@@ -1576,12 +1580,13 @@ module lockstream_adapters::clmm_adapter_tests {
 
         s.next_tx(ALICE);
         let registry = s.take_shared<ComplianceRegistry<CLMM_ASSET_X>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let mut ledger = s.take_shared<RightsLedger<CLMM_ASSET_X>>();
         let policy = s.take_shared<TokenPolicy<CLMM_ASSET_X>>();
         let kyc_reg = s.take_shared<KycRegistry>();
         let token = s.take_from_address<Token<CLMM_ASSET_X>>(ALICE);
         let _flow =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         abort 0
     }
 
@@ -1651,12 +1656,13 @@ module lockstream_adapters::clmm_adapter_tests {
         // transferable balance = 1000 − 1000 = 0 → 5004
         s.next_tx(ALICE);
         let registry = s.take_shared<ComplianceRegistry<CLMM_ASSET_X>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
         let mut ledger = s.take_shared<RightsLedger<CLMM_ASSET_X>>();
         let policy = s.take_shared<TokenPolicy<CLMM_ASSET_X>>();
         let kyc_reg = s.take_shared<KycRegistry>();
         let token = s.take_from_address<Token<CLMM_ASSET_X>>(ALICE);
         let _flow =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         abort 0
     }
 
@@ -1694,7 +1700,7 @@ module lockstream_adapters::clmm_adapter_tests {
         let proof_a = flows::prove_regulated_leg<CLMM_ASSET_X>(&registry, &kyc_reg, &clock, s.ctx());
         let proof_b = flows::prove_open_leg<OPEN_USD>(&regulated, s.ctx());
         let in_a =
-            adapter::inflow_from_token(token, &policy, &registry, &mut ledger, &kyc_reg, &clock, s.ctx());
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         let in_b = flows::inflow_from_coin<OPEN_USD>(
             &regulated,
             coin::mint_for_testing<OPEN_USD>(MINT, s.ctx()),
@@ -1712,6 +1718,46 @@ module lockstream_adapters::clmm_adapter_tests {
             &clock,
             s.ctx(),
         );
+        abort 0
+    }
+
+    // === New model coverage: official adapter (default-on) + per-asset deny override ===
+
+    // (Default-on positive path — official adapter + no per-asset override → inflow
+    //  succeeds — is already exercised by every round-trip test above, whose `setup_x`
+    //  registers ClmmAdapter as official. A standalone variant is omitted because the
+    //  ClmmAdapter witness has no public constructor and clmm_adapter exposes no
+    //  test-only consume exit, so the resulting Inflow cannot be disposed of in-test
+    //  without a real pool operation.)
+
+    /// Per-asset deny overrides official: ClmmAdapter is registered as official
+    /// but a per-asset deny override for CLMM_ASSET_X is set → inflow_from_token
+    /// aborts EAdapterNotAuthorized (5005).
+    #[test, expected_failure(abort_code = 5005, location = lockstream::rules)]
+    fun per_asset_deny_overrides_official_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        setup_x(&mut s, &clock, true);
+        mint_x(&mut s, &clock, ALICE, MINT);
+
+        // Guardian sets a per-asset deny override for ClmmAdapter on CLMM_ASSET_X
+        s.next_tx(ADMIN);
+        {
+            let mut registry = s.take_shared<ComplianceRegistry<CLMM_ASSET_X>>();
+            cr::deny_adapter<CLMM_ASSET_X, ClmmAdapter>(&mut registry, &clock, s.ctx());
+            ts::return_shared(registry);
+        };
+
+        s.next_tx(ALICE);
+        let registry = s.take_shared<ComplianceRegistry<CLMM_ASSET_X>>();
+        let regulated = s.take_shared<RegulatedAssetRegistry>();
+        let mut ledger = s.take_shared<RightsLedger<CLMM_ASSET_X>>();
+        let policy = s.take_shared<TokenPolicy<CLMM_ASSET_X>>();
+        let kyc_reg = s.take_shared<KycRegistry>();
+        let token = s.take_from_address<Token<CLMM_ASSET_X>>(ALICE);
+        // deny override wins over official registration → 5005
+        let _flow =
+            adapter::inflow_from_token(token, &policy, &registry, &regulated, &mut ledger, &kyc_reg, &clock, s.ctx());
         abort 0
     }
 }

@@ -20,6 +20,7 @@ use sui::event;
 use sui::token::{Self, TokenPolicy, ActionRequest};
 use lockstream::compliance_registry::{Self, ComplianceRegistry};
 use lockstream::kyc::{Self, KycRegistry};
+use lockstream::regulated_registry::{Self, RegulatedAssetRegistry};
 use lockstream::rights_ledger::{Self, RightsLedger};
 
 // === Error codes (5000 range, §3) ===
@@ -53,8 +54,9 @@ public struct AdapterToCoinRule has drop {}
 
 // === Events (§8.4 raw material for tax/compliance reports: identity_id + gross amount + timestamp) ===
 
-/// §3 Token<T> rights-form transfer (transfer action approved)
-public struct TokenTransferred has copy, drop {
+/// §3 Token<T> rights-form transfer (transfer action approved).
+/// Generic over T so indexers can filter by MoveEventType<...::TokenTransferred<T>> per asset.
+public struct TokenTransferred<phantom T> has copy, drop {
     ledger: ID,
     sender: address,
     sender_identity_id: vector<u8>,
@@ -65,8 +67,9 @@ public struct TokenTransferred has copy, drop {
     timestamp_ms: u64,
 }
 
-/// §3 Coin → Token (from_coin, the sole rights gate)
-public struct TokenWrapped has copy, drop {
+/// §3 Coin → Token (from_coin, the sole rights gate).
+/// Generic over T so indexers can filter by MoveEventType<...::TokenWrapped<T>> per asset.
+public struct TokenWrapped<phantom T> has copy, drop {
     ledger: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -74,8 +77,9 @@ public struct TokenWrapped has copy, drop {
     timestamp_ms: u64,
 }
 
-/// §3 Token → Coin (to_coin, authorized adapters only)
-public struct TokenUnwrapped has copy, drop {
+/// §3 Token → Coin (to_coin, authorized adapters only).
+/// Generic over T so indexers can filter by MoveEventType<...::TokenUnwrapped<T>> per asset.
+public struct TokenUnwrapped<phantom T> has copy, drop {
     ledger: ID,
     addr: address,
     identity_id: vector<u8>,
@@ -129,7 +133,7 @@ public fun verify_transfer<T>(
     // 4. Atomic ledger transfer entry (ADR-008; internally settles dividend pending for both ends first, INV-4)
     rights_ledger::move_balance(ledger, sender, recipient, amount);
 
-    event::emit(TokenTransferred {
+    event::emit(TokenTransferred<T> {
         ledger: object::id(ledger),
         sender,
         sender_identity_id: kyc::identity_of(kyc, sender),
@@ -170,7 +174,7 @@ public fun verify_from_coin<T>(
     // 3. Ledger credit (ADR-008; internally settles dividend pending first, INV-4)
     rights_ledger::credit(ledger, sender, amount);
 
-    event::emit(TokenWrapped {
+    event::emit(TokenWrapped<T> {
         ledger: object::id(ledger),
         addr: sender,
         identity_id: kyc::identity_of(kyc, sender),
@@ -183,9 +187,10 @@ public fun verify_from_coin<T>(
 }
 
 /// §3 to_coin rule (ordinary users cannot directly exchange Token for bare Coin):
-/// 1. Witness W is in the ComplianceRegistry authorized adapter list (registered by
-///    Guardian in Phase 2; Phase 1 registers no witnesses = this action is
-///    effectively closed, §11.1.2 boundary 4);
+/// 1. Witness W is admitted by the to_coin gate: either an official adapter (the global
+///    default set in regulated_registry — default-on for every restricted asset) or
+///    explicitly allowed for this asset via the per-asset override table. A per-asset
+///    override (allow/deny) wins over the global default (§11.1.2 boundary 4);
 /// 2. sender passes the asset-level Requirement and is not in the freeze table
 ///    (§9.1: adapters re-verify eligibility against KycRegistry on every operation);
 /// 3. amount ≤ transferable balance (§7.4; to_coin must apply the same check,
@@ -196,6 +201,7 @@ public fun verify_to_coin<T, W: drop>(
     _adapter_witness: W,
     _policy: &TokenPolicy<T>,
     registry: &ComplianceRegistry<T>,
+    regulated: &RegulatedAssetRegistry,
     ledger: &mut RightsLedger<T>,
     kyc: &KycRegistry,
     request: &mut ActionRequest<T>,
@@ -206,13 +212,17 @@ public fun verify_to_coin<T, W: drop>(
     let amount = token::amount(request);
     let adapter = type_name::with_defining_ids<W>();
 
-    // 1. Adapter authorization (Phase 1 list is permanently empty = fully closed;
-    //    witness is passed by value — a true witness with no public constructor
-    //    can only be instantiated by the adapter module itself)
-    assert!(
-        compliance_registry::is_adapter_authorized(registry, adapter),
-        EAdapterNotAuthorized,
-    );
+    // 1. Adapter authorization (witness is passed by value — a true witness with no public
+    //    constructor can only be instantiated by the adapter module itself). A per-asset
+    //    override (allow/deny) wins over the global official-adapter default; absent an
+    //    override, an official adapter is admitted (default-on).
+    let ov = compliance_registry::adapter_override(registry, adapter);
+    let allowed = if (ov.is_some()) {
+        *ov.borrow()
+    } else {
+        regulated_registry::is_official_adapter(regulated, adapter)
+    };
+    assert!(allowed, EAdapterNotAuthorized);
     // 2. sender eligibility + freeze table
     let requirement = compliance_registry::requirement(registry);
     kyc::assert_eligible(kyc, sender, &requirement, clock);
@@ -225,7 +235,7 @@ public fun verify_to_coin<T, W: drop>(
     // 4. Ledger debit (ADR-008; internally settles dividend pending first, INV-4)
     rights_ledger::debit(ledger, sender, amount);
 
-    event::emit(TokenUnwrapped {
+    event::emit(TokenUnwrapped<T> {
         ledger: object::id(ledger),
         addr: sender,
         identity_id: kyc::identity_of(kyc, sender),
@@ -241,7 +251,7 @@ public fun verify_to_coin<T, W: drop>(
 // === Test support (event fields are not readable across modules; provide value-equivalent constructors for assertions) ===
 
 #[test_only]
-public fun token_transferred_for_testing(
+public fun token_transferred_for_testing<T>(
     ledger: ID,
     sender: address,
     sender_identity_id: vector<u8>,
@@ -249,8 +259,8 @@ public fun token_transferred_for_testing(
     recipient_identity_id: vector<u8>,
     amount: u64,
     timestamp_ms: u64,
-): TokenTransferred {
-    TokenTransferred {
+): TokenTransferred<T> {
+    TokenTransferred<T> {
         ledger,
         sender,
         sender_identity_id,
@@ -262,24 +272,24 @@ public fun token_transferred_for_testing(
 }
 
 #[test_only]
-public fun token_wrapped_for_testing(
+public fun token_wrapped_for_testing<T>(
     ledger: ID,
     addr: address,
     identity_id: vector<u8>,
     amount: u64,
     timestamp_ms: u64,
-): TokenWrapped {
-    TokenWrapped { ledger, addr, identity_id, amount, timestamp_ms }
+): TokenWrapped<T> {
+    TokenWrapped<T> { ledger, addr, identity_id, amount, timestamp_ms }
 }
 
 #[test_only]
-public fun token_unwrapped_for_testing(
+public fun token_unwrapped_for_testing<T>(
     ledger: ID,
     addr: address,
     identity_id: vector<u8>,
     adapter: TypeName,
     amount: u64,
     timestamp_ms: u64,
-): TokenUnwrapped {
-    TokenUnwrapped { ledger, addr, identity_id, adapter, amount, timestamp_ms }
+): TokenUnwrapped<T> {
+    TokenUnwrapped<T> { ledger, addr, identity_id, adapter, amount, timestamp_ms }
 }
