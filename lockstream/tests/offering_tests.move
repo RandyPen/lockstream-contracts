@@ -67,10 +67,20 @@ module lockstream::offering_tests {
         s: &mut Scenario,
         clock: &Clock,
     ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
+        setup_with_decimals(s, clock, 0)
+    }
+
+    /// As `setup`, but with an explicit `decimals` so the whole-share lot_size guard (one share =
+    /// 10^decimals base units) can be exercised with sub-unit precision.
+    fun setup_with_decimals(
+        s: &mut Scenario,
+        clock: &Clock,
+        decimals: u8,
+    ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
         kyc::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<TEST_ASSET>(),
-            6,
+            decimals,
             b"TST",
             b"Test Asset",
             b"unit test asset",

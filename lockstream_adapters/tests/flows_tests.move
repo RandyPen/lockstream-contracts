@@ -80,7 +80,7 @@ module lockstream_adapters::flows_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<FLOW_ASSET>(),
-            6,
+            0,
             b"FLW",
             b"Flows Test Asset",
             b"adr-016 flows module test asset",

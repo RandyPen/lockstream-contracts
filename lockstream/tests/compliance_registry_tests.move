@@ -12,7 +12,7 @@ module lockstream::compliance_registry_tests {
     use sui::deny_list::{Self, DenyList};
     use sui::test_scenario::{Self as ts, Scenario};
     use sui::test_utils;
-    use sui::token::Token;
+    use sui::token::{Self as token, Token};
     use lockstream::compliance_registry::{Self as cr, ComplianceRegistry};
     use lockstream::issuance;
     use lockstream::kyc::{Self, KycRegistry, Requirement};
@@ -45,15 +45,36 @@ module lockstream::compliance_registry_tests {
         s: &mut Scenario,
         clock: &Clock,
     ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
+        setup_with_decimals(s, clock, 0)
+    }
+
+    /// As `setup`, but with an explicit `decimals` so whole-share enforcement (one share =
+    /// 10^decimals base units) can be exercised with sub-unit precision.
+    fun setup_with_decimals(
+        s: &mut Scenario,
+        clock: &Clock,
+        decimals: u8,
+    ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
+        setup_full(s, clock, decimals, cr::mode_native())
+    }
+
+    /// As `setup_with_decimals`, but with an explicit asset `mode` (native / custodial) so the
+    /// custodial-only `redeem` path can be exercised.
+    fun setup_full(
+        s: &mut Scenario,
+        clock: &Clock,
+        decimals: u8,
+        mode: u8,
+    ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
         kyc::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<TEST_ASSET>(),
-            6,
+            decimals,
             b"TST",
             b"Test Asset",
             b"unit test asset",
             b"https://example.com/icon.svg",
-            cr::mode_native(),
+            mode,
             open_requirement(),
             s.ctx(),
         );
@@ -470,6 +491,33 @@ module lockstream::compliance_registry_tests {
         s.end();
     }
 
+    /// Whole-share invariant: with decimals = 6 (one share = 1_000_000 base units), minting a
+    /// fractional amount (0.5 share = 500_000) aborts with EFractionalShares (2016).
+    #[test, expected_failure(abort_code = 2016, location = lockstream::compliance_registry)]
+    fun mint_fractional_shares_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) = setup_with_decimals(&mut s, &clock, 6);
+        // 500_000 base units = 0.5 share — not a whole number of shares.
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 500_000, ALICE, &clock, s.ctx());
+        abort 0
+    }
+
+    /// Whole-share invariant: with decimals = 6, a whole-share amount (2 shares = 2_000_000
+    /// base units) mints successfully, and the registry exposes the stored decimals.
+    #[test]
+    fun mint_whole_shares_with_decimals_ok() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) = setup_with_decimals(&mut s, &clock, 6);
+        assert!(cr::decimals(&registry) == 6);
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 2_000_000, ALICE, &clock, s.ctx());
+        assert!(rl::balance_of(&ledger, ALICE) == 2_000_000);
+        teardown(registry, ledger, kyc_reg, dl);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
     /// A non-Issuer attempting to mint → ENotIssuer.
     #[test, expected_failure(abort_code = 2000, location = lockstream::compliance_registry)]
     fun mint_unauthorized() {
@@ -532,6 +580,80 @@ module lockstream::compliance_registry_tests {
         teardown(registry, ledger, kyc_reg, dl);
         clock.destroy_for_testing();
         s.end();
+    }
+
+    // === redeem (ADR-017: holder exits a depositary receipt for the real share, MODE_CUSTODIAL) ===
+
+    /// Custodial mapping: a KYC'd holder redeems their own Token — the object is destroyed and the
+    /// ledger is debited (supply reduced). Off-chain custody then delivers the real share.
+    #[test]
+    fun redeem_by_holder_custodial() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) =
+            setup_full(&mut s, &clock, 0, cr::mode_custodial());
+
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        assert!(rl::balance_of(&ledger, ALICE) == 1000);
+
+        s.next_tx(ALICE);
+        let tok = s.take_from_sender<Token<TEST_ASSET>>();
+        cr::redeem(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
+        assert!(rl::balance_of(&ledger, ALICE) == 0);
+        assert!(rl::total_supply(&ledger) == 0);
+
+        teardown(registry, ledger, kyc_reg, dl);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
+    /// Native issuance does not support redemption (the token IS the share) → ENotCustodial (2018).
+    #[test, expected_failure(abort_code = 2018, location = lockstream::compliance_registry)]
+    fun redeem_rejected_native_mode() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) = setup(&mut s, &clock); // native, decimals 0
+
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        s.next_tx(ALICE);
+        let tok = s.take_from_sender<Token<TEST_ASSET>>();
+        cr::redeem(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
+        abort 0
+    }
+
+    /// A frozen holder cannot redeem (exit is blocked while frozen) → ERedeemerFrozen (2019).
+    #[test, expected_failure(abort_code = 2019, location = lockstream::compliance_registry)]
+    fun redeem_when_frozen_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) =
+            setup_full(&mut s, &clock, 0, cr::mode_custodial());
+
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        cr::freeze_address(&mut registry, ALICE, &clock, s.ctx()); // ADMIN is Guardian
+
+        s.next_tx(ALICE);
+        let tok = s.take_from_sender<Token<TEST_ASSET>>();
+        cr::redeem(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
+        abort 0
+    }
+
+    /// Whole-share invariant on redeem: with decimals = 6, redeeming a fractional Token (0.5 share,
+    /// obtainable via secondary trading where fractions are allowed) aborts EFractionalShares (2016).
+    #[test, expected_failure(abort_code = 2016, location = lockstream::compliance_registry)]
+    fun redeem_fractional_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) =
+            setup_full(&mut s, &clock, 6, cr::mode_custodial());
+
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 2_000_000, ALICE, &clock, s.ctx());
+        s.next_tx(ALICE);
+        let mut tok = s.take_from_sender<Token<TEST_ASSET>>();
+        let frac = token::split(&mut tok, 500_000, s.ctx()); // 0.5 share
+        token::keep(tok, s.ctx()); // dispose the remainder
+        cr::redeem(&mut registry, &mut ledger, &kyc_reg, &dl, frac, &clock, s.ctx());
+        abort 0
     }
 
     // === deny_list and global pause (§10 Guardian) ===

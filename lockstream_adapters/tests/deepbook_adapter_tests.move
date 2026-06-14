@@ -109,7 +109,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<DB_ASSET>(),
-            6,
+            0,
             b"DBA",
             b"DeepBook Adapter Test Asset",
             b"phase 2 deepbook adapter test asset",
@@ -1115,7 +1115,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<DB_ASSET>(),
-            6,
+            0,
             b"DBA",
             b"DeepBook Adapter Test Asset",
             b"phase 2 deepbook adapter test asset",
@@ -1126,7 +1126,7 @@ module lockstream_adapters::deepbook_adapter_tests {
         );
         issuance::create_asset(
             test_utils::create_one_time_witness<DB_ASSET2>(),
-            6,
+            0,
             b"DBA2",
             b"DeepBook Adapter Test Asset 2",
             b"phase 2 deepbook adapter dual-regulated quote asset",

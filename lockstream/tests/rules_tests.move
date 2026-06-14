@@ -77,7 +77,7 @@ module lockstream::rules_tests {
         rr::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<TEST_ASSET>(),
-            6,
+            0,
             b"TST",
             b"Test Asset",
             b"unit test asset",

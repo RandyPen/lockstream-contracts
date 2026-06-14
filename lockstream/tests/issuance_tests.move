@@ -36,7 +36,7 @@ module lockstream::issuance_tests {
     fun create_test_asset(mode: u8, s: &mut ts::Scenario) {
         issuance::create_asset(
             test_utils::create_one_time_witness<TEST_ASSET>(),
-            6,
+            0,
             b"TST",
             b"Test Asset",
             b"unit test asset",

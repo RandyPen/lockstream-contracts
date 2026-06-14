@@ -69,7 +69,7 @@ module lockstream_adapters::witness_smoke_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<SMOKE_ASSET>(),
-            6,
+            0,
             b"SMK",
             b"Smoke Asset",
             b"phase 2 witness smoke test asset",

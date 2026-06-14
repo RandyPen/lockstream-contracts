@@ -155,6 +155,7 @@ public fun create_asset<T: drop>(
         policy_cap,
         metadata_cap,
         mode,
+        decimals,
         requirement,
         ctx.sender(),
         ctx,

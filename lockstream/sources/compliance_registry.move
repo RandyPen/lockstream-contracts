@@ -69,6 +69,17 @@ const ENoPendingReissue: u64 = 2013;
 const EReissueParamMismatch: u64 = 2014;
 /// cancel_reissue_proposal: caller is neither the Issuer nor the Guardian
 const ENotIssuerOrGuardian: u64 = 2015;
+/// mint / offering lot_size: amount is not a whole number of shares (not a multiple of
+/// 10^decimals). Securities tokens are indivisible — fractional shares (e.g. 0.2) are rejected.
+const EFractionalShares: u64 = 2016;
+/// create: decimals exceeds the supported range (0..=18); 10^decimals must fit in u64 for the
+/// whole-share modulo check.
+const EDecimalsTooLarge: u64 = 2017;
+/// redeem: asset is not a custodial mapping (MODE_CUSTODIAL). A native-issuance token IS the
+/// share — there is nothing off-chain to redeem it for.
+const ENotCustodial: u64 = 2018;
+/// redeem: the redeeming holder is in the freeze table (ADR-009); exit is blocked while frozen.
+const ERedeemerFrozen: u64 = 2019;
 
 // === Asset modes (ADR-010) ===
 
@@ -98,6 +109,10 @@ public struct ComplianceRegistry<phantom T> has key {
     metadata_cap: MetadataCap<T>,
     /// ADR-010 asset mode (MODE_NATIVE / MODE_CUSTODIAL)
     mode: u8,
+    /// Token decimals (mirrors the Currency<T> metadata). Used to enforce the whole-share
+    /// invariant: one share = 10^decimals base units; mint / offering lot_size must be a
+    /// multiple of this (securities tokens are indivisible — no fractional shares).
+    decimals: u8,
     /// §4 role ACL
     issuer: address,
     kyc_admin: address,
@@ -189,6 +204,17 @@ public struct TokensBurned<phantom T> has copy, drop {
     registry: ID,
     from: address,
     from_identity_id: vector<u8>,
+    amount: u64,
+    timestamp_ms: u64,
+}
+
+/// ADR-017 Holder redeemed a depositary-receipt token for the underlying real-world share
+/// (MODE_CUSTODIAL). The phantom `T` identifies the asset; off-chain custody delivers the real
+/// share against this on-chain record plus the redeemer's signed documents.
+public struct TokensRedeemed<phantom T> has copy, drop {
+    registry: ID,
+    redeemer: address,
+    redeemer_identity_id: vector<u8>,
     amount: u64,
     timestamp_ms: u64,
 }
@@ -289,11 +315,13 @@ public(package) fun create<T>(
     policy_cap: TokenPolicyCap<T>,
     metadata_cap: MetadataCap<T>,
     mode: u8,
+    decimals: u8,
     requirement: Requirement,
     deployer: address,
     ctx: &mut TxContext,
 ): ID {
     assert!(mode == MODE_NATIVE || mode == MODE_CUSTODIAL, EInvalidMode);
+    assert!(decimals <= 18, EDecimalsTooLarge);
     let registry = ComplianceRegistry<T> {
         id: object::new(ctx),
         treasury_cap,
@@ -301,6 +329,7 @@ public(package) fun create<T>(
         policy_cap,
         metadata_cap,
         mode,
+        decimals,
         issuer: deployer,
         kyc_admin: deployer,
         guardian: deployer,
@@ -521,6 +550,8 @@ public fun mint<T>(
     assert_issuer(registry, ctx.sender());
     assert_not_paused<T>(deny_list, ctx);
     assert!(!registry.frozen.contains(recipient), ERecipientFrozen);
+    // Securities tokens are indivisible — only whole shares may be minted.
+    assert!(amount % pow10(registry.decimals) == 0, EFractionalShares);
     kyc::assert_eligible(kyc, recipient, &registry.requirement, clock);
 
     mint_and_record(registry, ledger, amount, recipient, ctx);
@@ -557,6 +588,44 @@ public fun burn<T>(
         registry: object::id(registry),
         from: sender,
         from_identity_id: kyc::identity_of(kyc, sender),
+        amount,
+        timestamp_ms: clock.timestamp_ms(),
+    });
+}
+
+/// ADR-017 Holder redeems a depositary-receipt token for the underlying real-world share
+/// (MODE_CUSTODIAL only). Unlike `burn` (Issuer-only supply retirement, no off-chain counterpart),
+/// `redeem` is callable by any holder: it destroys the caller's own `Token<T>`, debits the ledger,
+/// and emits `TokensRedeemed<T>` so off-chain custody delivers the real share against this record
+/// plus the redeemer's signed documents. Mechanically burn + ledger debit; semantically an exit.
+/// Guards: not globally paused; custodial mode; redeemer passes the asset-level Requirement (valid
+/// KYC SBT, fail-closed); redeemer not frozen; whole-share amount (a receipt maps 1:1 to an
+/// indivisible real share).
+public fun redeem<T>(
+    registry: &mut ComplianceRegistry<T>,
+    ledger: &mut RightsLedger<T>,
+    kyc: &KycRegistry,
+    deny_list: &DenyList,
+    token: Token<T>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    let sender = ctx.sender();
+    assert_not_paused<T>(deny_list, ctx);
+    assert!(registry.mode == MODE_CUSTODIAL, ENotCustodial);
+    kyc::assert_eligible(kyc, sender, &registry.requirement, clock);
+    assert!(!registry.frozen.contains(sender), ERedeemerFrozen);
+    let amount = token.value();
+    // Whole-share: a depositary receipt maps 1:1 to an indivisible real-world share.
+    assert!(amount % pow10(registry.decimals) == 0, EFractionalShares);
+    // Ledger debit first (insufficient balance aborts; object-layer destruction never precedes the ledger)
+    rights_ledger::debit(ledger, sender, amount);
+    token::burn(&mut registry.treasury_cap, token);
+
+    event::emit(TokensRedeemed<T> {
+        registry: object::id(registry),
+        redeemer: sender,
+        redeemer_identity_id: kyc::identity_of(kyc, sender),
         amount,
         timestamp_ms: clock.timestamp_ms(),
     });
@@ -997,6 +1066,30 @@ public fun adapter_override<T>(registry: &ComplianceRegistry<T>, adapter: TypeNa
 /// ADR-010 Asset mode.
 public fun mode<T>(registry: &ComplianceRegistry<T>): u8 {
     registry.mode
+}
+
+/// Token decimals (one share = 10^decimals base units).
+public fun decimals<T>(registry: &ComplianceRegistry<T>): u8 {
+    registry.decimals
+}
+
+/// 10^decimals as u64 — the number of base units in one whole share. Safe because
+/// `create` asserts decimals <= 18 (10^18 < u64::MAX).
+fun pow10(decimals: u8): u64 {
+    let mut result = 1u64;
+    let mut i = 0u8;
+    while (i < decimals) {
+        result = result * 10;
+        i = i + 1;
+    };
+    result
+}
+
+/// Whole-share guard: a securities token is indivisible, so any T amount must be an integer
+/// number of shares (a multiple of 10^decimals). Fractional shares (e.g. 0.2) abort with
+/// `EFractionalShares`. Enforced on issuer mint and on the offering lot_size.
+public fun assert_whole_units<T>(registry: &ComplianceRegistry<T>, amount: u64) {
+    assert!(amount % pow10(registry.decimals) == 0, EFractionalShares);
 }
 
 /// ADR-010 Mode constant: native issuance.

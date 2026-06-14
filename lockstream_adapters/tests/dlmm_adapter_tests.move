@@ -99,7 +99,7 @@ module lockstream_adapters::dlmm_adapter_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<DLMM_ASSET_X>(),
-            6,
+            0,
             b"DAX",
             b"Dlmm Asset X",
             b"dlmm adapter test asset x",
@@ -142,7 +142,7 @@ module lockstream_adapters::dlmm_adapter_tests {
         s.next_tx(ADMIN);
         issuance::create_asset(
             test_utils::create_one_time_witness<DLMM_ASSET_Y>(),
-            6,
+            0,
             b"DAY",
             b"Dlmm Asset Y",
             b"dlmm adapter test asset y",

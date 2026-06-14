@@ -114,7 +114,7 @@ module lockstream_adapters::clmm_adapter_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<CLMM_ASSET_X>(),
-            6,
+            0,
             b"CAX",
             b"Clmm Asset X",
             b"clmm adapter test asset x",
@@ -169,7 +169,7 @@ module lockstream_adapters::clmm_adapter_tests {
         regulated_registry::init_for_testing(s.ctx());
         issuance::create_asset(
             test_utils::create_one_time_witness<CLMM_ASSET_X>(),
-            6,
+            0,
             b"CAX",
             b"Clmm Asset X",
             b"clmm adapter test asset x",
@@ -180,7 +180,7 @@ module lockstream_adapters::clmm_adapter_tests {
         );
         issuance::create_asset(
             test_utils::create_one_time_witness<CLMM_ASSET_Y>(),
-            6,
+            0,
             b"CAY",
             b"Clmm Asset Y",
             b"clmm adapter test asset y",
