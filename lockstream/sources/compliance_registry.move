@@ -21,10 +21,11 @@
 /// (a one-step mis-transfer = permanent loss of the role, fatal for all three roles, hence removed).
 module lockstream::compliance_registry;
 
+use std::string;
 use std::type_name::{Self, TypeName};
 use sui::clock::Clock;
 use sui::coin::{Self, TreasuryCap, DenyCapV2};
-use sui::coin_registry::MetadataCap;
+use sui::coin_registry::{Self, MetadataCap, Currency};
 use sui::deny_list::DenyList;
 use sui::event;
 use sui::table::{Self, Table};
@@ -672,6 +673,51 @@ public fun set_requirement<T>(
 ) {
     assert_kyc_admin(registry, ctx.sender());
     registry.requirement = requirement;
+}
+
+// === Issuer: coin metadata / branding (ADR-014 coin_registry) ===
+//
+// The asset's MetadataCap<T> is held inside this ComplianceRegistry (injected at
+// create_asset), so the framework's coin_registry::set_* setters — which require
+// `&MetadataCap<T>` — can only be reached through these wrappers. Branding is the
+// Issuer's concern (not a compliance parameter), so they are Issuer-gated.
+//
+// `currency` is the asset's `0x2::coin_registry::Currency<T>` metadata object. For
+// an OTW coin, finalize() leaves it owned by the CoinRegistry (0xc, pending); call
+// `coin_registry::finalize_registration<T>` once to move it to a shared object,
+// after which these can be driven from a PTB with the shared Currency<T>.
+
+/// Issuer updates the coin icon URL (e.g. a hosted PNG/SVG or a data: URI).
+public fun set_icon<T>(
+    registry: &ComplianceRegistry<T>,
+    currency: &mut Currency<T>,
+    icon_url: vector<u8>,
+    ctx: &TxContext,
+) {
+    assert_issuer(registry, ctx.sender());
+    coin_registry::set_icon_url(currency, &registry.metadata_cap, string::utf8(icon_url));
+}
+
+/// Issuer updates the coin display name.
+public fun set_name<T>(
+    registry: &ComplianceRegistry<T>,
+    currency: &mut Currency<T>,
+    name: vector<u8>,
+    ctx: &TxContext,
+) {
+    assert_issuer(registry, ctx.sender());
+    coin_registry::set_name(currency, &registry.metadata_cap, string::utf8(name));
+}
+
+/// Issuer updates the coin description.
+public fun set_description<T>(
+    registry: &ComplianceRegistry<T>,
+    currency: &mut Currency<T>,
+    description: vector<u8>,
+    ctx: &TxContext,
+) {
+    assert_issuer(registry, ctx.sender());
+    coin_registry::set_description(currency, &registry.metadata_cap, string::utf8(description));
 }
 
 // === Guardian: freeze table (§5.5 / ADR-009 step 1) ===
