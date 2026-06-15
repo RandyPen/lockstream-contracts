@@ -119,7 +119,6 @@ module lockstream_adapters::clmm_adapter_tests {
             b"Clmm Asset X",
             b"clmm adapter test asset x",
             b"https://example.com/x.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );
@@ -174,7 +173,6 @@ module lockstream_adapters::clmm_adapter_tests {
             b"Clmm Asset X",
             b"clmm adapter test asset x",
             b"https://example.com/x.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );
@@ -185,7 +183,6 @@ module lockstream_adapters::clmm_adapter_tests {
             b"Clmm Asset Y",
             b"clmm adapter test asset y",
             b"https://example.com/y.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );

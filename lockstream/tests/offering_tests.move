@@ -85,7 +85,6 @@ module lockstream::offering_tests {
             b"Test Asset",
             b"unit test asset",
             b"https://example.com/icon.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );

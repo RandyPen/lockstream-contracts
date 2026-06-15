@@ -52,7 +52,9 @@ const ENotFrozen: u64 = 2004;
 /// default); the slot is retained here so the error number stays reserved/stable.
 #[allow(unused_const)]
 const EAdapterNotAuthorized: u64 = 2006;
-/// ADR-010 invalid asset mode (only 0 native issuance / 1 custodial mapping; synthetic excluded)
+/// [retired 2026-06-15] asset mode removed — all assets are custodial mappings (ADR-010).
+/// Slot reserved so the error number stays stable.
+#[allow(unused_const)]
 const EInvalidMode: u64 = 2007;
 /// Recipient of mint / force_reissue is in the freeze table (§4: the register records only eligible holders)
 const ERecipientFrozen: u64 = 2008;
@@ -76,18 +78,12 @@ const EFractionalShares: u64 = 2016;
 /// create: decimals exceeds the supported range (0..=18); 10^decimals must fit in u64 for the
 /// whole-share modulo check.
 const EDecimalsTooLarge: u64 = 2017;
-/// redeem: asset is not a custodial mapping (MODE_CUSTODIAL). A native-issuance token IS the
-/// share — there is nothing off-chain to redeem it for.
+/// [retired 2026-06-15] all assets are custodial mappings, so redeem no longer mode-gates.
+/// Slot reserved so the error number stays stable.
+#[allow(unused_const)]
 const ENotCustodial: u64 = 2018;
 /// redeem: the redeeming holder is in the freeze table (ADR-009); exit is blocked while frozen.
 const ERedeemerFrozen: u64 = 2019;
-
-// === Asset modes (ADR-010) ===
-
-/// Native issuance: shares originate on-chain; Issuer = company / underwriter
-const MODE_NATIVE: u8 = 0;
-/// Custodial mapping: custodian holds 1:1 real underlying assets; Issuer = depositary; redemption goes through spend
-const MODE_CUSTODIAL: u8 = 1;
 
 // === Role identifiers (used in RoleTransferred events) ===
 
@@ -108,8 +104,6 @@ public struct ComplianceRegistry<phantom T> has key {
     policy_cap: TokenPolicyCap<T>,
     /// ADR-014 coin_registry metadata management authority (Currency<T> is held by the framework)
     metadata_cap: MetadataCap<T>,
-    /// ADR-010 asset mode (MODE_NATIVE / MODE_CUSTODIAL)
-    mode: u8,
     /// Token decimals (mirrors the Currency<T> metadata). Used to enforce the whole-share
     /// invariant: one share = 10^decimals base units; mint / offering lot_size must be a
     /// multiple of this (securities tokens are indivisible — no fractional shares).
@@ -315,13 +309,11 @@ public(package) fun create<T>(
     deny_cap: DenyCapV2<T>,
     policy_cap: TokenPolicyCap<T>,
     metadata_cap: MetadataCap<T>,
-    mode: u8,
     decimals: u8,
     requirement: Requirement,
     deployer: address,
     ctx: &mut TxContext,
 ): ID {
-    assert!(mode == MODE_NATIVE || mode == MODE_CUSTODIAL, EInvalidMode);
     assert!(decimals <= 18, EDecimalsTooLarge);
     let registry = ComplianceRegistry<T> {
         id: object::new(ctx),
@@ -329,7 +321,6 @@ public(package) fun create<T>(
         deny_cap,
         policy_cap,
         metadata_cap,
-        mode,
         decimals,
         issuer: deployer,
         kyc_admin: deployer,
@@ -599,9 +590,9 @@ public fun burn<T>(
 /// `redeem` is callable by any holder: it destroys the caller's own `Token<T>`, debits the ledger,
 /// and emits `TokensRedeemed<T>` so off-chain custody delivers the real share against this record
 /// plus the redeemer's signed documents. Mechanically burn + ledger debit; semantically an exit.
-/// Guards: not globally paused; custodial mode; redeemer passes the asset-level Requirement (valid
+/// Guards: not globally paused; redeemer passes the asset-level Requirement (valid
 /// KYC SBT, fail-closed); redeemer not frozen; whole-share amount (a receipt maps 1:1 to an
-/// indivisible real share).
+/// indivisible real share). (All assets are custodial mappings, so no mode gate.)
 public fun redeem<T>(
     registry: &mut ComplianceRegistry<T>,
     ledger: &mut RightsLedger<T>,
@@ -613,7 +604,6 @@ public fun redeem<T>(
 ) {
     let sender = ctx.sender();
     assert_not_paused<T>(deny_list, ctx);
-    assert!(registry.mode == MODE_CUSTODIAL, ENotCustodial);
     kyc::assert_eligible(kyc, sender, &registry.requirement, clock);
     assert!(!registry.frozen.contains(sender), ERedeemerFrozen);
     let amount = token.value();
@@ -1109,11 +1099,6 @@ public fun adapter_override<T>(registry: &ComplianceRegistry<T>, adapter: TypeNa
     }
 }
 
-/// ADR-010 Asset mode.
-public fun mode<T>(registry: &ComplianceRegistry<T>): u8 {
-    registry.mode
-}
-
 /// Token decimals (one share = 10^decimals base units).
 public fun decimals<T>(registry: &ComplianceRegistry<T>): u8 {
     registry.decimals
@@ -1136,16 +1121,6 @@ fun pow10(decimals: u8): u64 {
 /// `EFractionalShares`. Enforced on issuer mint and on the offering lot_size.
 public fun assert_whole_units<T>(registry: &ComplianceRegistry<T>, amount: u64) {
     assert!(amount % pow10(registry.decimals) == 0, EFractionalShares);
-}
-
-/// ADR-010 Mode constant: native issuance.
-public fun mode_native(): u8 {
-    MODE_NATIVE
-}
-
-/// ADR-010 Mode constant: custodial mapping.
-public fun mode_custodial(): u8 {
-    MODE_CUSTODIAL
 }
 
 /// §4 Current Issuer address.

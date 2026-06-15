@@ -33,7 +33,7 @@ module lockstream::issuance_tests {
         kyc::new_requirement(vector[], vector[], 0)
     }
 
-    fun create_test_asset(mode: u8, s: &mut ts::Scenario) {
+    fun create_test_asset(s: &mut ts::Scenario) {
         issuance::create_asset(
             test_utils::create_one_time_witness<TEST_ASSET>(),
             0,
@@ -41,7 +41,6 @@ module lockstream::issuance_tests {
             b"Test Asset",
             b"unit test asset",
             b"https://example.com/icon.svg",
-            mode,
             open_requirement(),
             s.ctx(),
         );
@@ -53,7 +52,7 @@ module lockstream::issuance_tests {
     fun create_asset_end_to_end() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
-        create_test_asset(cr::mode_native(), &mut s);
+        create_test_asset(&mut s);
 
         s.next_tx(ADMIN);
         let registry = s.take_shared<ComplianceRegistry<TEST_ASSET>>();
@@ -64,8 +63,7 @@ module lockstream::issuance_tests {
         assert!(cr::issuer(&registry) == ADMIN);
         assert!(cr::kyc_admin(&registry) == ADMIN);
         assert!(cr::guardian(&registry) == ADMIN);
-        // Asset mode and admission parameters
-        assert!(cr::mode(&registry) == cr::mode_native());
+        // Admission parameters
         assert!(cr::requirement(&registry) == open_requirement());
 
         // §3 mount table: transfer → KycTransferRule
@@ -80,7 +78,7 @@ module lockstream::issuance_tests {
         let from_coin_rules = token::rules(&policy, &token::from_coin_action());
         assert!(from_coin_rules.length() == 1);
         assert!(from_coin_rules.contains(&type_name::with_defining_ids<rules::KycFromCoinRule>()));
-        // spend not allowed: native mode must disable this action (§11.2)
+        // spend not allowed: the action is not mounted (§11.2)
         assert!(!token::is_allowed(&policy, &token::spend_action()));
 
         // Registry initially empty (§6)
@@ -99,27 +97,4 @@ module lockstream::issuance_tests {
         s.end();
     }
 
-    /// ADR-010 custodial mapping mode creation.
-    #[test]
-    fun create_asset_custodial_mode() {
-        let mut s = ts::begin(ADMIN);
-        let clock = clock::create_for_testing(s.ctx());
-        create_test_asset(cr::mode_custodial(), &mut s);
-
-        s.next_tx(ADMIN);
-        let registry = s.take_shared<ComplianceRegistry<TEST_ASSET>>();
-        assert!(cr::mode(&registry) == cr::mode_custodial());
-
-        ts::return_shared(registry);
-        clock.destroy_for_testing();
-        s.end();
-    }
-
-    /// ADR-010 explicitly excludes synthetic assets: invalid mode rejected.
-    #[test, expected_failure(abort_code = 1000, location = lockstream::issuance)]
-    fun create_asset_invalid_mode_aborts() {
-        let mut s = ts::begin(ADMIN);
-        create_test_asset(2, &mut s);
-        abort 0
-    }
 }

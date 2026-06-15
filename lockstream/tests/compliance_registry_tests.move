@@ -55,16 +55,15 @@ module lockstream::compliance_registry_tests {
         clock: &Clock,
         decimals: u8,
     ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
-        setup_full(s, clock, decimals, cr::mode_native())
+        setup_full(s, clock, decimals)
     }
 
-    /// As `setup_with_decimals`, but with an explicit asset `mode` (native / custodial) so the
-    /// custodial-only `redeem` path can be exercised.
+    /// As `setup_with_decimals` (kept as a distinct helper so the `redeem` path tests read
+    /// clearly). All assets are custodial mappings now (mode removed).
     fun setup_full(
         s: &mut Scenario,
         clock: &Clock,
         decimals: u8,
-        mode: u8,
     ): (ComplianceRegistry<TEST_ASSET>, RightsLedger<TEST_ASSET>, KycRegistry, DenyList) {
         kyc::init_for_testing(s.ctx());
         issuance::create_asset(
@@ -74,7 +73,6 @@ module lockstream::compliance_registry_tests {
             b"Test Asset",
             b"unit test asset",
             b"https://example.com/icon.svg",
-            mode,
             open_requirement(),
             s.ctx(),
         );
@@ -591,7 +589,7 @@ module lockstream::compliance_registry_tests {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
         let (mut registry, mut ledger, kyc_reg, dl) =
-            setup_full(&mut s, &clock, 0, cr::mode_custodial());
+            setup_full(&mut s, &clock, 0);
 
         cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
         assert!(rl::balance_of(&ledger, ALICE) == 1000);
@@ -607,27 +605,13 @@ module lockstream::compliance_registry_tests {
         s.end();
     }
 
-    /// Native issuance does not support redemption (the token IS the share) → ENotCustodial (2018).
-    #[test, expected_failure(abort_code = 2018, location = lockstream::compliance_registry)]
-    fun redeem_rejected_native_mode() {
-        let mut s = ts::begin(ADMIN);
-        let clock = clock::create_for_testing(s.ctx());
-        let (mut registry, mut ledger, kyc_reg, dl) = setup(&mut s, &clock); // native, decimals 0
-
-        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
-        s.next_tx(ALICE);
-        let tok = s.take_from_sender<Token<TEST_ASSET>>();
-        cr::redeem(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
-        abort 0
-    }
-
     /// A frozen holder cannot redeem (exit is blocked while frozen) → ERedeemerFrozen (2019).
     #[test, expected_failure(abort_code = 2019, location = lockstream::compliance_registry)]
     fun redeem_when_frozen_rejected() {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
         let (mut registry, mut ledger, kyc_reg, dl) =
-            setup_full(&mut s, &clock, 0, cr::mode_custodial());
+            setup_full(&mut s, &clock, 0);
 
         cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
         cr::freeze_address(&mut registry, ALICE, &clock, s.ctx()); // ADMIN is Guardian
@@ -645,7 +629,7 @@ module lockstream::compliance_registry_tests {
         let mut s = ts::begin(ADMIN);
         let clock = clock::create_for_testing(s.ctx());
         let (mut registry, mut ledger, kyc_reg, dl) =
-            setup_full(&mut s, &clock, 6, cr::mode_custodial());
+            setup_full(&mut s, &clock, 6);
 
         cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 2_000_000, ALICE, &clock, s.ctx());
         s.next_tx(ALICE);

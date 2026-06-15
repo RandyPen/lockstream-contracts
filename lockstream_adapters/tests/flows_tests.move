@@ -85,7 +85,6 @@ module lockstream_adapters::flows_tests {
             b"Flows Test Asset",
             b"adr-016 flows module test asset",
             b"https://example.com/icon.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );

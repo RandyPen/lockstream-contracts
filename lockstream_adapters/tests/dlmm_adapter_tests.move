@@ -104,7 +104,6 @@ module lockstream_adapters::dlmm_adapter_tests {
             b"Dlmm Asset X",
             b"dlmm adapter test asset x",
             b"https://example.com/x.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );
@@ -147,7 +146,6 @@ module lockstream_adapters::dlmm_adapter_tests {
             b"Dlmm Asset Y",
             b"dlmm adapter test asset y",
             b"https://example.com/y.svg",
-            cr::mode_native(),
             open_requirement(),
             s.ctx(),
         );

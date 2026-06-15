@@ -40,12 +40,6 @@ use lockstream::kyc::Requirement;
 use lockstream::rights_ledger;
 use lockstream::rules::{KycTransferRule, KycFromCoinRule, AdapterToCoinRule};
 
-// === Error codes (1000 range, §4) ===
-
-/// ADR-010 Invalid asset mode (only native issuance / custodial mapping;
-/// synthetic assets are explicitly excluded).
-const EInvalidMode: u64 = 1000;
-
 // === Events ===
 
 /// §4 Asset creation complete (full set of compliance objects in place).
@@ -61,8 +55,6 @@ public struct AssetCreated has copy, drop {
     /// MetadataCap<T> (injected into ComplianceRegistry; the currency
     /// metadata Currency<T> is held by the framework CoinRegistry, ADR-014)
     metadata_cap: ID,
-    /// ADR-010: 0 = native issuance / 1 = custodial mapping
-    mode: u8,
     decimals: u8,
     symbol: vector<u8>,
     /// Coin type address (0x<pkg>::<module>::<TYPE>) of the regulated asset; the canonical CA
@@ -75,9 +67,9 @@ public struct AssetCreated has copy, drop {
 /// §4 Create a restricted asset (must be called with the OTW inside the
 /// module init of coin type T).
 ///
-/// - mode: compliance_registry::mode_native() or mode_custodial() (ADR-010;
-///   reserve proof and redemption module for custodial mappings are added in a
-///   later phase; spend rule is not included in Phase 1);
+/// - Every asset is a custodial mapping (ADR-010): a depositary receipt for a
+///   real-world security held 1:1 off-chain. Native issuance (the token being
+///   the share itself) and synthetic assets are not supported;
 /// - requirement: asset-level transfer admission parameters (§5.3, maintained
 ///   by KycAdmin thereafter);
 /// - Three roles (Issuer/KycAdmin/Guardian) are initially granted to the
@@ -93,15 +85,9 @@ public fun create_asset<T: drop>(
     name: vector<u8>,
     description: vector<u8>,
     icon_url: vector<u8>,
-    mode: u8,
     requirement: Requirement,
     ctx: &mut TxContext,
 ) {
-    assert!(
-        mode == compliance_registry::mode_native() || mode == compliance_registry::mode_custodial(),
-        EInvalidMode,
-    );
-
     // 1. New coin_registry flow (ADR-014): create currency
     let (mut initializer, treasury_cap) = coin_registry::new_currency_with_otw(
         otw,
@@ -154,7 +140,6 @@ public fun create_asset<T: drop>(
         deny_cap,
         policy_cap,
         metadata_cap,
-        mode,
         decimals,
         requirement,
         ctx.sender(),
@@ -171,7 +156,6 @@ public fun create_asset<T: drop>(
         policy: policy_id,
         ledger: ledger_id,
         metadata_cap: metadata_cap_id,
-        mode,
         decimals,
         symbol,
         ca: type_name::with_defining_ids<T>(),

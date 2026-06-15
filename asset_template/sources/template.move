@@ -20,7 +20,6 @@ use lockstream::kyc;
 // Placeholder constants. Values are intentionally distinctive so the bytecode
 // patcher can match them unambiguously. Do NOT reuse these values elsewhere.
 const DECIMALS: u8 = 111;
-const MODE: u8 = 222;
 const SYMBOL: vector<u8> = b"SYMBOL_PLACEHOLDER";
 const NAME: vector<u8> = b"NAME_PLACEHOLDER";
 const DESCRIPTION: vector<u8> = b"DESCRIPTION_PLACEHOLDER";
@@ -36,7 +35,6 @@ fun init(otw: TEMPLATE, ctx: &mut TxContext) {
         NAME,
         DESCRIPTION,
         ICON_URL,
-        MODE,
         kyc::new_requirement(vector[], vector[], 255),
         ctx,
     );
