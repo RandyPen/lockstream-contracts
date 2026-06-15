@@ -20,7 +20,7 @@ edition = "2024"
 
 [dependencies]
 lockstream = { local = "../lockstream" }
-deepbook = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/deepbook", rev = "e276939f0613b98d8dcfa818ada3612dbbeb386b" }
+deepbook = { git = "https://github.com/MystenLabs/deepbookv3.git", subdir = "packages/deepbook", rev = "a57d14100c92ab172050157288984b87742e20db" }
 cetus_clmm = { local = "../../vendor/cetus-contracts/packages/cetus_clmm" }
 cetusdlmm = { local = "../../vendor/cetus-dlmm-interface/packages/dlmm" }
 integer_mate = { git = "https://github.com/CetusProtocol/integer-mate.git", rev = "mainnet-v1.3.0", override = true }
