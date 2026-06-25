@@ -24,6 +24,11 @@ const SYMBOL: vector<u8> = b"SYMBOL_PLACEHOLDER";
 const NAME: vector<u8> = b"NAME_PLACEHOLDER";
 const DESCRIPTION: vector<u8> = b"DESCRIPTION_PLACEHOLDER";
 const ICON_URL: vector<u8> = b"ICON_URL_PLACEHOLDER";
+/// §3 Initial direct Token→Coin switch threaded into create_asset. Defaults to false (adapter-only
+/// unwrap); set it per-asset at publish to open holder self-unwrap from creation. Regardless of the
+/// initial value, the Guardian can flip it later via compliance_registry::enable_direct_to_coin /
+/// disable_direct_to_coin, so an asset published with the default can still opt in afterwards.
+const DIRECT_TO_COIN_ENABLED: bool = false;
 
 public struct TEMPLATE has drop {}
 
@@ -36,6 +41,7 @@ fun init(otw: TEMPLATE, ctx: &mut TxContext) {
         DESCRIPTION,
         ICON_URL,
         kyc::new_requirement(vector[], vector[], 255),
+        DIRECT_TO_COIN_ENABLED,
         ctx,
     );
 }

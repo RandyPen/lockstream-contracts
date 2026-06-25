@@ -86,6 +86,7 @@ module lockstream_adapters::flows_tests {
             b"adr-016 flows module test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 

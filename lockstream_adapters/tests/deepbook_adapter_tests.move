@@ -115,6 +115,7 @@ module lockstream_adapters::deepbook_adapter_tests {
             b"phase 2 deepbook adapter test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 
@@ -1120,6 +1121,7 @@ module lockstream_adapters::deepbook_adapter_tests {
             b"phase 2 deepbook adapter test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
         issuance::create_asset(
@@ -1130,6 +1132,7 @@ module lockstream_adapters::deepbook_adapter_tests {
             b"phase 2 deepbook adapter dual-regulated quote asset",
             b"https://example.com/icon2.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 

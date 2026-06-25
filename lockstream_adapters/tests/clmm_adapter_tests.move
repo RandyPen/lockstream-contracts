@@ -120,6 +120,7 @@ module lockstream_adapters::clmm_adapter_tests {
             b"clmm adapter test asset x",
             b"https://example.com/x.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
         let (cetus_cap, cetus_config) = clmm_config::new_global_config_for_test(s.ctx(), 2000);
@@ -174,6 +175,7 @@ module lockstream_adapters::clmm_adapter_tests {
             b"clmm adapter test asset x",
             b"https://example.com/x.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
         issuance::create_asset(
@@ -184,6 +186,7 @@ module lockstream_adapters::clmm_adapter_tests {
             b"clmm adapter test asset y",
             b"https://example.com/y.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
         let (cetus_cap, cetus_config) = clmm_config::new_global_config_for_test(s.ctx(), 2000);

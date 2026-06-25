@@ -24,7 +24,7 @@ module lockstream::compliance_registry;
 use std::string;
 use std::type_name::{Self, TypeName};
 use sui::clock::Clock;
-use sui::coin::{Self, TreasuryCap, DenyCapV2};
+use sui::coin::{Self, Coin, TreasuryCap, DenyCapV2};
 use sui::coin_registry::{Self, MetadataCap, Currency};
 use sui::deny_list::DenyList;
 use sui::event;
@@ -84,6 +84,15 @@ const EDecimalsTooLarge: u64 = 2017;
 const ENotCustodial: u64 = 2018;
 /// redeem: the redeeming holder is in the freeze table (ADR-009); exit is blocked while frozen.
 const ERedeemerFrozen: u64 = 2019;
+/// to_coin: the asset's direct Token→Coin conversion is not enabled (§3 opt-in). By default
+/// the to_coin action is closed to ordinary holders (only official adapters may unwrap); the
+/// Guardian must explicitly enable the direct path per asset before holders can self-unwrap.
+const EDirectToCoinDisabled: u64 = 2020;
+/// to_coin: the converting holder is in the freeze table (§5.5 / ADR-009); exit is blocked while frozen.
+const EConverterFrozen: u64 = 2021;
+/// to_coin: amount exceeds transferable balance = ledger balance − locked amount (§7.4); locked
+/// balance must not escape the rights form via a direct unwrap.
+const EConverterExceedsTransferable: u64 = 2022;
 
 // === Role identifiers (used in RoleTransferred events) ===
 
@@ -133,6 +142,12 @@ public struct ComplianceRegistry<phantom T> has key {
     /// set in regulated_registry, consulted by rules::verify_to_coin). Overrides win over the
     /// global default; allow/deny are idempotent insert-or-update (no reset — revoke = deny).
     adapter_overrides: VecMap<TypeName, bool>,
+    /// §3 Direct Token→Coin opt-in switch. When false (the default), the to_coin action is closed
+    /// to ordinary holders — only authorized adapters may unwrap (rules::verify_to_coin). When the
+    /// Guardian flips this true, any KYC-eligible, unfrozen holder may self-unwrap their Token<T>
+    /// into a bare Coin<T> via `to_coin` (still gated by Requirement + freeze + lockup). Defaults
+    /// to false so existing assets keep the "rights form only leaves via official adapters" stance.
+    direct_to_coin_enabled: bool,
 }
 
 /// §7.4 Lockup tranche.
@@ -301,9 +316,34 @@ public struct AdapterDenied<phantom T> has copy, drop {
     timestamp_ms: u64,
 }
 
+/// §3 Direct Token→Coin conversion enabled for this asset (Guardian opted holders into the
+/// adapter-free unwrap path). On-chain events carry checkpoint timestamps; no separate field.
+public struct DirectToCoinEnabled<phantom T> has copy, drop {
+    registry: ID,
+}
+
+/// §3 Direct Token→Coin conversion disabled for this asset (Guardian closed the adapter-free
+/// unwrap path; only authorized adapters may unwrap again).
+public struct DirectToCoinDisabled<phantom T> has copy, drop {
+    registry: ID,
+}
+
+/// §3 A holder self-unwrapped Token<T> → Coin<T> through the direct path (§8.4 reporting data:
+/// identity_id + gross amount). Distinct from rules::TokenUnwrapped (which carries the adapter
+/// TypeName) — this conversion is performed by the holder directly, with no adapter.
+public struct TokenConvertedToCoin<phantom T> has copy, drop {
+    registry: ID,
+    addr: address,
+    identity_id: vector<u8>,
+    amount: u64,
+}
+
 // === Creation (issuance template only, §4 flow step 3) ===
 
 /// §4-3 Inject four caps and share the object; all three roles initially granted to `deployer`. Returns the object ID.
+/// `direct_to_coin_enabled` sets the initial §3 direct Token→Coin switch — pass `false` for the
+/// default adapter-only unwrap stance, or `true` to open holder self-unwrap from creation. The
+/// Guardian can flip it later via enable_direct_to_coin / disable_direct_to_coin.
 public(package) fun create<T>(
     treasury_cap: TreasuryCap<T>,
     deny_cap: DenyCapV2<T>,
@@ -311,6 +351,7 @@ public(package) fun create<T>(
     metadata_cap: MetadataCap<T>,
     decimals: u8,
     requirement: Requirement,
+    direct_to_coin_enabled: bool,
     deployer: address,
     ctx: &mut TxContext,
 ): ID {
@@ -333,6 +374,7 @@ public(package) fun create<T>(
         frozen: table::new(ctx),
         lockups: table::new(ctx),
         adapter_overrides: vec_map::empty(),
+        direct_to_coin_enabled,
     };
     let registry_id = object::id(&registry);
     transfer::share_object(registry);
@@ -1008,6 +1050,95 @@ fun set_adapter_override<T>(registry: &mut ComplianceRegistry<T>, adapter: TypeN
     };
 }
 
+// === Guardian: direct Token→Coin opt-in + holder self-unwrap (§3) ===
+//
+// By default the to_coin action is closed to ordinary holders: only authorized adapters may
+// turn Token<T> into bare Coin<T> (rules::verify_to_coin, gated by the official-adapter set and
+// per-asset overrides). Some assets — e.g. those whose Coin form is meant to circulate freely on
+// permissionless venues — want to let KYC-eligible holders unwrap directly, without routing
+// through a registered adapter. This is an explicit per-asset opt-in (default off): the Guardian
+// flips `direct_to_coin_enabled`, after which `to_coin` below lets a holder self-unwrap. The
+// conversion re-runs the SAME compliance checks an adapter would (Requirement + freeze + lockup),
+// then confirms the to_coin ActionRequest with the registry-held TokenPolicyCap (ADR-002: the cap
+// is never lent out; the confirm happens entirely inside this gated function).
+
+/// §3 Guardian enables the direct Token→Coin path for this asset (opt-in; idempotent).
+public fun enable_direct_to_coin<T>(
+    registry: &mut ComplianceRegistry<T>,
+    ctx: &TxContext,
+) {
+    assert_guardian(registry, ctx.sender());
+    registry.direct_to_coin_enabled = true;
+    event::emit(DirectToCoinEnabled<T> { registry: object::id(registry) });
+}
+
+/// §3 Guardian disables the direct Token→Coin path for this asset (back to adapter-only unwrap;
+/// idempotent). Existing Coin<T> already unwrapped is unaffected — this only closes the entry point.
+public fun disable_direct_to_coin<T>(
+    registry: &mut ComplianceRegistry<T>,
+    ctx: &TxContext,
+) {
+    assert_guardian(registry, ctx.sender());
+    registry.direct_to_coin_enabled = false;
+    event::emit(DirectToCoinDisabled<T> { registry: object::id(registry) });
+}
+
+/// §3 Holder self-unwraps their own Token<T> into a bare Coin<T> through the direct path. Callable
+/// by any holder once the Guardian has enabled `direct_to_coin_enabled`; returns the Coin<T> so it
+/// is PTB-composable (deposit into a pool, pay, etc. in the same transaction). Guards mirror the
+/// adapter to_coin rule (rules::verify_to_coin), so direct unwrap is no weaker than going through an
+/// adapter:
+/// 1. Direct path enabled for this asset (else EDirectToCoinDisabled — fail-closed default);
+/// 2. Not globally paused (§10; the resulting Coin is the pause-controlled form);
+/// 3. Holder passes the asset-level Requirement (§5.3; KYC re-verified live against KycRegistry);
+/// 4. Holder is not in the freeze table (§5.5 / ADR-009);
+/// 5. amount ≤ transferable balance = ledger balance − locked amount (§7.4; locked balance must
+///    not escape the rights form via a direct unwrap, INV-5);
+/// 6. Ledger debit (ADR-008; internally settles dividend pending first, INV-4) — recorded BEFORE
+///    the object-layer conversion, same ordering as burn/redeem;
+/// 7. token::to_coin + confirm_with_policy_cap (the registry-held cap authorizes the action after
+///    the checks above have run; the AdapterToCoinRule is intentionally bypassed — there is no adapter).
+public fun to_coin<T>(
+    registry: &mut ComplianceRegistry<T>,
+    ledger: &mut RightsLedger<T>,
+    kyc: &KycRegistry,
+    deny_list: &DenyList,
+    token: Token<T>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+): Coin<T> {
+    let sender = ctx.sender();
+    // 1. Opt-in gate (fail-closed: closed unless the Guardian explicitly enabled the direct path)
+    assert!(registry.direct_to_coin_enabled, EDirectToCoinDisabled);
+    // 2. Global pause (the unwrapped Coin<T> is the §10 pause-controlled form)
+    assert_not_paused<T>(deny_list, ctx);
+    // 3. Holder eligibility (asset-level Requirement)
+    kyc::assert_eligible(kyc, sender, &registry.requirement, clock);
+    // 4. Freeze table
+    assert!(!registry.frozen.contains(sender), EConverterFrozen);
+    let amount = token.value();
+    // 5. Lockup table (locked balance must not escape via the unwrap, INV-5)
+    assert!(
+        amount <= transferable_balance(registry, ledger, sender, clock),
+        EConverterExceedsTransferable,
+    );
+    // 6. Ledger debit first (ADR-008; insufficient balance aborts; the ledger write precedes the
+    //    object-layer conversion, identical ordering to burn/redeem)
+    rights_ledger::debit(ledger, sender, amount);
+    // 7. Object-layer conversion: Token → Coin, then confirm with the registry-held policy cap
+    let (out, request) = token::to_coin(token, ctx);
+    token::confirm_with_policy_cap(&registry.policy_cap, request, ctx);
+
+    event::emit(TokenConvertedToCoin<T> {
+        registry: object::id(registry),
+        addr: sender,
+        identity_id: kyc::identity_of(kyc, sender),
+        amount,
+    });
+
+    out
+}
+
 // === Lockup table writes (intra-package only: IPO claim, §7.4) ===
 
 /// §7.4 Construct a lockup tranche.
@@ -1097,6 +1228,11 @@ public fun adapter_override<T>(registry: &ComplianceRegistry<T>, adapter: TypeNa
     } else {
         option::none()
     }
+}
+
+/// §3 Whether the direct Token→Coin path is currently enabled for this asset (opt-in; default false).
+public fun is_direct_to_coin_enabled<T>(registry: &ComplianceRegistry<T>): bool {
+    registry.direct_to_coin_enabled
 }
 
 /// Token decimals (one share = 10^decimals base units).

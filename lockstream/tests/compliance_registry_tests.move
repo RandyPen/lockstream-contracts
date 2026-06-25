@@ -74,6 +74,7 @@ module lockstream::compliance_registry_tests {
             b"unit test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 
@@ -637,6 +638,104 @@ module lockstream::compliance_registry_tests {
         let frac = token::split(&mut tok, 500_000, s.ctx()); // 0.5 share
         token::keep(tok, s.ctx()); // dispose the remainder
         cr::redeem(&mut registry, &mut ledger, &kyc_reg, &dl, frac, &clock, s.ctx());
+        abort 0
+    }
+
+    // === direct Token→Coin opt-in (§3, Guardian-gated; holder self-unwrap) ===
+
+    /// Default off: a holder cannot self-unwrap until the Guardian enables the direct path
+    /// → EDirectToCoinDisabled (2020).
+    #[test, expected_failure(abort_code = 2020, location = lockstream::compliance_registry)]
+    fun direct_to_coin_disabled_by_default() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) = setup_full(&mut s, &clock, 0);
+        assert!(!cr::is_direct_to_coin_enabled(&registry));
+
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        s.next_tx(ALICE);
+        let tok = s.take_from_sender<Token<TEST_ASSET>>();
+        let coin = cr::to_coin(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
+        coin::burn_for_testing(coin);
+        abort 0
+    }
+
+    /// Happy path: Guardian enables the direct path, then a KYC'd holder self-unwraps their Token<T>
+    /// into a Coin<T>. The ledger is debited (rights form retired) and the returned coin carries the
+    /// full value.
+    #[test]
+    fun direct_to_coin_happy() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) = setup_full(&mut s, &clock, 0);
+
+        cr::enable_direct_to_coin(&mut registry, s.ctx()); // ADMIN is Guardian
+        assert!(cr::is_direct_to_coin_enabled(&registry));
+
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        assert!(rl::balance_of(&ledger, ALICE) == 1000);
+
+        s.next_tx(ALICE);
+        let mut tok = s.take_from_sender<Token<TEST_ASSET>>();
+        let part = token::split(&mut tok, 400, s.ctx());
+        token::keep(tok, s.ctx()); // keep the 600 remainder in the rights form
+        let coin = cr::to_coin(&mut registry, &mut ledger, &kyc_reg, &dl, part, &clock, s.ctx());
+
+        assert!(coin::value(&coin) == 400);
+        // Ledger debited by the unwrapped amount; the rest stays in the rights form.
+        assert!(rl::balance_of(&ledger, ALICE) == 600);
+        coin::burn_for_testing(coin);
+
+        teardown(registry, ledger, kyc_reg, dl);
+        clock.destroy_for_testing();
+        s.end();
+    }
+
+    /// A frozen holder cannot self-unwrap (exit blocked while frozen) → EConverterFrozen (2021).
+    #[test, expected_failure(abort_code = 2021, location = lockstream::compliance_registry)]
+    fun direct_to_coin_when_frozen_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, dl) = setup_full(&mut s, &clock, 0);
+
+        cr::enable_direct_to_coin(&mut registry, s.ctx());
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        cr::freeze_address(&mut registry, ALICE, &clock, s.ctx());
+
+        s.next_tx(ALICE);
+        let tok = s.take_from_sender<Token<TEST_ASSET>>();
+        let coin = cr::to_coin(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
+        coin::burn_for_testing(coin);
+        abort 0
+    }
+
+    /// Global pause freezes the direct unwrap too (the Coin form is the §10 pause-controlled
+    /// form) → EGloballyPaused (2011).
+    #[test, expected_failure(abort_code = 2011, location = lockstream::compliance_registry)]
+    fun direct_to_coin_when_globally_paused_rejected() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, mut ledger, kyc_reg, mut dl) = setup_full(&mut s, &clock, 0);
+
+        cr::enable_direct_to_coin(&mut registry, s.ctx());
+        cr::mint(&mut registry, &mut ledger, &kyc_reg, &dl, 1000, ALICE, &clock, s.ctx());
+        cr::enable_global_pause(&mut registry, &mut dl, &clock, s.ctx());
+        // Pause takes effect next epoch (deny_list v2 semantics, checked against the current epoch).
+        s.next_epoch(ALICE);
+        let tok = s.take_from_sender<Token<TEST_ASSET>>();
+        let coin = cr::to_coin(&mut registry, &mut ledger, &kyc_reg, &dl, tok, &clock, s.ctx());
+        coin::burn_for_testing(coin);
+        abort 0
+    }
+
+    /// Only the Guardian may flip the direct-path switch → ENotGuardian (2002).
+    #[test, expected_failure(abort_code = 2002, location = lockstream::compliance_registry)]
+    fun direct_to_coin_enable_unauthorized() {
+        let mut s = ts::begin(ADMIN);
+        let clock = clock::create_for_testing(s.ctx());
+        let (mut registry, _ledger, _kyc_reg, _dl) = setup_full(&mut s, &clock, 0);
+        s.next_tx(ALICE);
+        cr::enable_direct_to_coin(&mut registry, s.ctx());
         abort 0
     }
 

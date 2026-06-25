@@ -72,6 +72,11 @@ public struct AssetCreated has copy, drop {
 ///   the share itself) and synthetic assets are not supported;
 /// - requirement: asset-level transfer admission parameters (§5.3, maintained
 ///   by KycAdmin thereafter);
+/// - direct_to_coin_enabled: the initial §3 direct Token→Coin switch. `false`
+///   keeps the default adapter-only unwrap stance (only authorized adapters may
+///   turn Token<T> into bare Coin<T>); `true` opts this asset into holder
+///   self-unwrap from creation. The Guardian can flip it later via
+///   compliance_registry::enable_direct_to_coin / disable_direct_to_coin;
 /// - Three roles (Issuer/KycAdmin/Guardian) are initially granted to the
 ///   transaction sender (§4);
 /// - symbol/name/description/icon_url are UTF-8 byte strings (symbol must be
@@ -86,6 +91,7 @@ public fun create_asset<T: drop>(
     description: vector<u8>,
     icon_url: vector<u8>,
     requirement: Requirement,
+    direct_to_coin_enabled: bool,
     ctx: &mut TxContext,
 ) {
     // 1. New coin_registry flow (ADR-014): create currency
@@ -142,6 +148,7 @@ public fun create_asset<T: drop>(
         metadata_cap,
         decimals,
         requirement,
+        direct_to_coin_enabled,
         ctx.sender(),
         ctx,
     );

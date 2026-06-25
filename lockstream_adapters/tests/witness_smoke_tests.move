@@ -75,6 +75,7 @@ module lockstream_adapters::witness_smoke_tests {
             b"phase 2 witness smoke test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 

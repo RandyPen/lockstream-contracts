@@ -86,6 +86,7 @@ module lockstream::offering_tests {
             b"unit test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 

@@ -122,6 +122,7 @@ module lockstream::e2e_tests {
             b"e2e test asset",
             b"https://example.com/icon.svg",
             open_requirement(),
+            false,
             s.ctx(),
         );
 
